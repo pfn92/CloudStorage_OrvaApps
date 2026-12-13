@@ -1,0 +1,316 @@
+import FileProvider
+import os
+import SyncCore
+import UniformTypeIdentifiers
+
+/// The "drive". macOS runs one instance per domain (one per connected account)
+/// and calls these methods when Finder or any app touches files in it.
+///
+/// Because this is a *replicated* extension, macOS keeps the local copies, removes
+/// them under disk pressure, and retries operations that fail while offline.
+/// Our job is only to talk to the cloud.
+final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderCustomAction {
+    private let domain: NSFileProviderDomain
+    private let provider: (any CloudProvider)?
+    /// Downloads, last-used dates, kept items and the size limit for this drive.
+    private let cache: DownloadCache?
+    private let cacheGate = CacheGate()
+    private let log = Logger(subsystem: Log.subsystem, category: "extension")
+
+    required init(domain: NSFileProviderDomain) {
+        self.domain = domain
+        do {
+            provider = try ProviderFactory.makeProvider(
+                domainIdentifier: domain.identifier.rawValue,
+                displayName: domain.displayName
+            )
+        } catch {
+            provider = nil
+            Logger(subsystem: Log.subsystem, category: "extension")
+                .error("cannot start provider: \(String(describing: error), privacy: .public)")
+        }
+        cache = try? DownloadCache.forDomain(domain.identifier.rawValue)
+        super.init()
+        log.info("started for domain \(domain.identifier.rawValue, privacy: .public)")
+    }
+
+    func invalidate() {
+        log.info("invalidated")
+    }
+
+    // MARK: - Reading
+
+    func item(
+        for identifier: NSFileProviderItemIdentifier,
+        request: NSFileProviderRequest,
+        completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void
+    ) -> Progress {
+        if identifier == .trashContainer || identifier == .workingSet {
+            completionHandler(nil, NSFileProviderError(.noSuchItem))
+            return Progress()
+        }
+        let id = identifier.cloudID
+        return perform("item \(id)", { try await $0.item(id: id) }) { result in
+            switch result {
+            case .success(let item): completionHandler(self.makeItem(item), nil)
+            case .failure(let error): completionHandler(nil, error)
+            }
+        }
+    }
+
+    func fetchContents(
+        for itemIdentifier: NSFileProviderItemIdentifier,
+        version requestedVersion: NSFileProviderItemVersion?,
+        request: NSFileProviderRequest,
+        completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void
+    ) -> Progress {
+        let id = itemIdentifier.cloudID
+        let tempDir = temporaryDirectory()
+        return perform("download \(id)", { provider -> (URL, CloudItem) in
+            let url = tempDir.appendingPathComponent(UUID().uuidString)
+            let item = try await provider.download(id: id, to: url)
+            return (url, item)
+        }) { result in
+            switch result {
+            case .success(let (url, item)):
+                self.recordDownload(id: id, at: url)
+                completionHandler(url, self.makeItem(item), nil)
+                // The new file may push the drive over its limit; never remove this one.
+                self.enforceLimit(protecting: [id])
+            case .failure(let error): completionHandler(nil, nil, error)
+            }
+        }
+    }
+
+    // MARK: - Writing
+
+    func createItem(
+        basedOn itemTemplate: NSFileProviderItem,
+        fields: NSFileProviderItemFields,
+        contents url: URL?,
+        options: NSFileProviderCreateItemOptions = [],
+        request: NSFileProviderRequest,
+        completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
+    ) -> Progress {
+        let name = itemTemplate.filename
+        let parentID = itemTemplate.parentItemIdentifier.cloudID
+        let type = itemTemplate.contentType ?? .data
+        let mayAlreadyExist = options.contains(.mayAlreadyExist)
+
+        if type.conforms(to: .symbolicLink) || type.conforms(to: .aliasFile) {
+            completionHandler(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
+            return Progress()
+        }
+
+        let tempDir = temporaryDirectory()
+        return perform("create \(name)", { provider -> CloudItem in
+            let isFolder = type.conforms(to: .folder)
+            var source: URL?
+            if !isFolder {
+                if let url {
+                    source = url
+                } else {
+                    let empty = tempDir.appendingPathComponent(UUID().uuidString)
+                    try Data().write(to: empty)
+                    source = empty
+                }
+            }
+            // macOS is re-importing something it may already have synced (e.g. after a
+            // reset). Reuse the cloud copy only if it's the same item; otherwise upload,
+            // and a name clash comes back as a collision that macOS resolves by renaming.
+            if mayAlreadyExist, let existing = try await provider.existingCopy(
+                named: name, in: parentID, isFolder: isFolder, contents: source, scratch: tempDir
+            ) {
+                return existing
+            }
+            if let source {
+                return try await provider.upload(name: name, parentID: parentID, from: source)
+            }
+            return try await provider.createFolder(name: name, parentID: parentID)
+        }) { result in
+            switch result {
+            case .success(let item):
+                // A file created on this Mac is already on disk.
+                if let url, !item.isFolder { self.recordDownload(id: item.id, at: url) }
+                completionHandler(self.makeItem(item), [], false, nil)
+            case .failure(let error): completionHandler(nil, [], false, error)
+            }
+        }
+    }
+
+    func modifyItem(
+        _ item: NSFileProviderItem,
+        baseVersion version: NSFileProviderItemVersion,
+        changedFields: NSFileProviderItemFields,
+        contents newContents: URL?,
+        options: NSFileProviderModifyItemOptions = [],
+        request: NSFileProviderRequest,
+        completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
+    ) -> Progress {
+        let id = item.itemIdentifier.cloudID
+        let newName = changedFields.contains(.filename) ? item.filename : nil
+        let newParentID = changedFields.contains(.parentItemIdentifier) ? item.parentItemIdentifier.cloudID : nil
+        let contents = changedFields.contains(.contents) ? newContents : nil
+        // macOS reports when a file is opened: that's what "least recently used" goes by.
+        if changedFields.contains(.lastUsedDate) {
+            let used = (item.lastUsedDate ?? nil) ?? Date()
+            try? cache?.update { $0.touch(id: id, at: used) }
+        }
+
+        // TODO(milestone 5): compare `version` with the cloud's version and keep a
+        // conflict copy when both sides changed.
+        return perform("modify \(id)", { provider -> CloudItem in
+            var result = try await provider.item(id: id)
+            if newName != nil || newParentID != nil {
+                result = try await provider.move(id: id, newName: newName, newParentID: newParentID)
+            }
+            if let contents {
+                result = try await provider.update(id: id, contentsFrom: contents)
+            }
+            return result
+        }) { result in
+            switch result {
+            // Other fields (tags, dates, xattrs) are accepted but not stored yet.
+            case .success(let item):
+                if let contents { self.recordDownload(id: id, at: contents) }
+                completionHandler(self.makeItem(item), [], false, nil)
+            case .failure(let error): completionHandler(nil, [], false, error)
+            }
+        }
+    }
+
+    func deleteItem(
+        identifier: NSFileProviderItemIdentifier,
+        baseVersion version: NSFileProviderItemVersion,
+        options: NSFileProviderDeleteItemOptions = [],
+        request: NSFileProviderRequest,
+        completionHandler: @escaping (Error?) -> Void
+    ) -> Progress {
+        let id = identifier.cloudID
+        return perform("delete \(id)", { provider in
+            do {
+                try await provider.delete(id: id)
+            } catch CloudError.notFound {
+                // Already gone in the cloud: that's what we wanted.
+            }
+        }) { result in
+            switch result {
+            case .success:
+                try? self.cache?.update { $0.remove(ids: [id]) }
+                completionHandler(nil)
+            case .failure(let error): completionHandler(error)
+            }
+        }
+    }
+
+    // MARK: - Enumeration
+
+    func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
+        guard let provider else { throw NSFileProviderError(.notAuthenticated) }
+        return FileProviderEnumerator(container: containerItemIdentifier, provider: provider, cache: cache)
+    }
+
+    // MARK: - Keep Downloaded (Finder actions)
+
+    func performAction(
+        identifier actionIdentifier: NSFileProviderExtensionActionIdentifier,
+        onItemsWithIdentifiers itemIdentifiers: [NSFileProviderItemIdentifier],
+        completionHandler: @escaping (Error?) -> Void
+    ) -> Progress {
+        let keep: Bool
+        switch actionIdentifier.rawValue {
+        case CacheActions.keepDownloaded: keep = true
+        case CacheActions.stopKeeping: keep = false
+        default:
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
+            return Progress()
+        }
+        let ids = itemIdentifiers.map(\.cloudID)
+        do {
+            try cache?.update { $0.setPinned(ids, keep) }
+        } catch {
+            completionHandler(error)
+            return Progress()
+        }
+        log.info("\(keep ? "keep" : "stop keeping", privacy: .public) downloaded: \(ids.count) item(s)")
+        // Re-send the items so macOS applies the new policy (downloads them, or lets them go).
+        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
+        completionHandler(nil)
+        if !keep { enforceLimit(protecting: []) }
+        return Progress()
+    }
+
+    // MARK: - Download cache
+
+    private func makeItem(_ item: CloudItem) -> FileProviderItem {
+        FileProviderItem(item, cache: cache?.read())
+    }
+
+    private func recordDownload(id: String, at url: URL) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        try? cache?.update { $0.recordDownload(id: id, size: size) }
+    }
+
+    /// Runs after the system has the new file; one run at a time per drive.
+    private func enforceLimit(protecting: Set<String>) {
+        let domain = self.domain
+        let gate = cacheGate
+        Task.detached(priority: .utility) {
+            await gate.run { await CacheEnforcer.enforce(domain: domain, protecting: protecting) }
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Runs one cloud operation, wiring up progress, cancellation and error mapping.
+    private func perform<T>(
+        _ label: String,
+        _ work: @escaping (any CloudProvider) async throws -> T,
+        completion: @escaping (Result<T, Error>) -> Void
+    ) -> Progress {
+        let progress = Progress(totalUnitCount: 1)
+        guard let provider else {
+            completion(.failure(NSFileProviderError(.notAuthenticated)))
+            return progress
+        }
+        let log = self.log
+        let task = Task {
+            do {
+                let value = try await work(provider)
+                progress.completedUnitCount = 1
+                log.debug("\(label, privacy: .public): ok")
+                completion(.success(value))
+            } catch {
+                log.error("\(label, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                completion(.failure(FileProviderErrors.map(error)))
+            }
+        }
+        progress.cancellationHandler = { task.cancel() }
+        return progress
+    }
+
+    /// A scratch folder on the same volume as the system's copy, so downloads can be moved in cheaply.
+    private func temporaryDirectory() -> URL {
+        if let manager = NSFileProviderManager(for: domain), let url = try? manager.temporaryDirectoryURL() {
+            return url
+        }
+        return FileManager.default.temporaryDirectory
+    }
+}
+
+/// Makes sure only one cleanup runs at a time; a request made during a run
+/// triggers one more run afterwards, so nothing is missed.
+private actor CacheGate {
+    private var running = false
+    private var again = false
+
+    func run(_ work: @Sendable () async -> Int64) async {
+        if running { again = true; return }
+        running = true
+        repeat {
+            again = false
+            _ = await work()
+        } while again
+        running = false
+    }
+}

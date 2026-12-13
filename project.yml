@@ -1,0 +1,102 @@
+# XcodeGen spec. Run `./scripts/dev.sh generate` to turn this into CloudDrive.xcodeproj.
+# Edit code in VS Code; you never need to hand-edit the Xcode project.
+name: CloudDrive
+
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    # Overridden by config.local via scripts/dev.sh. Must be unique to you.
+    APP_BUNDLE_ID: com.yourname.clouddrive
+    GOOGLE_CLIENT_ID: ""
+    GOOGLE_REDIRECT_SCHEME: ""     # reversed client ID; computed by scripts/dev.sh
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_HARDENED_RUNTIME: YES
+
+packages:
+  SyncCore:
+    path: Packages/SyncCore
+
+targets:
+  CloudDrive:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - target: FileProviderExt
+        embed: true
+      - package: SyncCore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: CloudDrive
+        LSUIElement: true            # menu bar only, no Dock icon
+        AppGroupIdentifier: $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
+        GoogleClientID: $(GOOGLE_CLIENT_ID)
+        CFBundleURLTypes:            # lets Google's sign-in redirect back into the app
+          - CFBundleURLName: Google sign-in
+            CFBundleURLSchemes:
+              - $(GOOGLE_REDIRECT_SCHEME)
+    entitlements:
+      path: App/CloudDrive.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.application-groups:
+          - $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
+        # Makes Xcode embed a provisioning profile, which the data protection
+        # keychain requires on macOS. Without it, saving Google tokens fails with -34018.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(APP_BUNDLE_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon   # App/Assets.xcassets (scripts/make-icon.swift)
+    scheme:
+      gatherCoverageData: false
+
+  FileProviderExt:
+    type: app-extension
+    platform: macOS
+    sources: [FileProviderExt]
+    dependencies:
+      - package: SyncCore
+    info:
+      path: FileProviderExt/Info.plist
+      properties:
+        CFBundleDisplayName: CloudDrive File Provider
+        AppGroupIdentifier: $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
+        GoogleClientID: $(GOOGLE_CLIENT_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension
+          NSExtensionFileProviderDocumentGroup: $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
+          NSExtensionFileProviderSupportsEnumeration: true
+          # Finder right-click actions, handled by FileProviderExtension.performAction.
+          # Each shows only when it applies (see FileProviderItem.userInfo).
+          NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionIdentifier: app.clouddrive.keep-downloaded
+              NSExtensionFileProviderActionName: Keep Downloaded
+              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.keepDownloaded != YES ).@count > 0"
+            - NSExtensionFileProviderActionIdentifier: app.clouddrive.stop-keeping-downloaded
+              NSExtensionFileProviderActionName: Stop Keeping Downloaded
+              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.keepDownloaded == YES ).@count > 0"
+    entitlements:
+      path: FileProviderExt/FileProviderExt.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.application-groups:
+          - $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
+        # Same group as the app, so the extension can read and refresh its tokens.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(APP_BUNDLE_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).FileProvider

@@ -1,0 +1,11 @@
+# Copy to config.local (git-ignored) and fill in.
+# Team ID: Xcode → Settings → Accounts → your Apple ID → Team (10 characters),
+# or https://developer.apple.com/account → Membership details.
+DEVELOPMENT_TEAM=ABCDE12345
+
+# Reverse-DNS ID unique to you. The extension gets ".FileProvider" appended.
+APP_BUNDLE_ID=com.yourname.clouddrive
+
+# Google Drive: OAuth client ID of type "iOS" whose Bundle ID equals APP_BUNDLE_ID.
+# See README → "Connect Google Drive". Leave empty to use test drives only.
+GOOGLE_CLIENT_ID=

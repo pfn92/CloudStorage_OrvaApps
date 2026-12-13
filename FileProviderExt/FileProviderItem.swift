@@ -1,0 +1,77 @@
+import FileProvider
+import SyncCore
+import UniformTypeIdentifiers
+
+/// Presents a `CloudItem` to macOS.
+final class FileProviderItem: NSObject, NSFileProviderItem {
+    let cloudItem: CloudItem
+    /// The user chose "Keep Downloaded" for this item.
+    let isPinned: Bool
+    private let lastUsed: Date?
+
+    init(_ cloudItem: CloudItem, pinned: Bool = false, lastUsed: Date? = nil) {
+        self.cloudItem = cloudItem
+        self.isPinned = pinned
+        self.lastUsed = lastUsed
+    }
+
+    /// Builds items with this drive's keep-downloaded and last-used state.
+    convenience init(_ cloudItem: CloudItem, cache: CacheState?) {
+        self.init(
+            cloudItem,
+            pinned: cache?.pinned.contains(cloudItem.id) ?? false,
+            lastUsed: cache?.entries[cloudItem.id]?.lastUsed
+        )
+    }
+
+    var itemIdentifier: NSFileProviderItemIdentifier { .init(cloudID: cloudItem.id) }
+    var parentItemIdentifier: NSFileProviderItemIdentifier { .init(cloudID: cloudItem.parentID) }
+    var filename: String { cloudItem.name }
+
+    var contentType: UTType {
+        if cloudItem.isFolder { return .folder }
+        let ext = (cloudItem.name as NSString).pathExtension
+        return ext.isEmpty ? .data : (UTType(filenameExtension: ext) ?? .data)
+    }
+
+    var capabilities: NSFileProviderItemCapabilities {
+        if cloudItem.id == CloudItem.rootID {
+            return [.allowsContentEnumerating, .allowsAddingSubItems]
+        }
+        if cloudItem.isFolder {
+            return [.allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+        }
+        if cloudItem.isReadOnly {
+            // e.g. a Google Doc shown as .docx: open, move or delete it, but not edit or rename.
+            return [.allowsReading, .allowsReparenting, .allowsDeleting]
+        }
+        return [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+    }
+
+    var itemVersion: NSFileProviderItemVersion {
+        // Keeping downloaded is part of the metadata, so macOS notices when it changes.
+        let metadata = cloudItem.metadataVersion + (isPinned ? "+keep" : "")
+        return NSFileProviderItemVersion(
+            contentVersion: Data(cloudItem.contentVersion.utf8),
+            metadataVersion: Data(metadata.utf8)
+        )
+    }
+
+    /// Kept items download right away and are never removed; others download when
+    /// opened and may be removed to stay under the drive's limit or when disk is low.
+    var contentPolicy: NSFileProviderContentPolicy {
+        if isPinned { return .downloadEagerlyAndKeepDownloaded }
+        return cloudItem.id == CloudItem.rootID ? .downloadLazily : .inherited
+    }
+
+    /// Read by the rules of Finder's "Keep Downloaded" / "Stop Keeping Downloaded" actions.
+    var userInfo: [AnyHashable: Any]? {
+        isPinned ? [CacheActions.userInfoKey: true] : nil
+    }
+
+    var lastUsedDate: Date? { lastUsed }
+
+    var documentSize: NSNumber? { cloudItem.isFolder ? nil : NSNumber(value: cloudItem.size) }
+    var creationDate: Date? { cloudItem.created }
+    var contentModificationDate: Date? { cloudItem.modified }
+}

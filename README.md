@@ -1,0 +1,159 @@
+# CloudDrive
+
+A macOS menu bar app that mounts your cloud accounts as drives in Finder.
+Files live in the cloud and are downloaded only when opened, so your Mac's disk stays free.
+
+Built on Apple's **File Provider** framework (the one iCloud Drive, Dropbox and OneDrive use).
+
+## Status: Milestone 2, Google Drive
+
+- ✅ Menu bar app that adds and removes drives
+- ✅ File Provider extension: drives appear in Finder under **Locations**
+- ✅ Browse, open, save, create, rename, move and delete files
+- ✅ **Google Drive** (My Drive): secure sign-in, tokens in the Keychain, live changes from other devices
+- ✅ A **simulated cloud** for testing without an account
+- ✅ **Storage limit** per drive: least recently used downloads are removed first; **Keep Downloaded** in Finder
+- ⏳ OneDrive, Dropbox, conflicts: see Roadmap
+
+## Layout
+
+```
+project.yml                  XcodeGen spec → generates CloudDrive.xcodeproj (don't edit the .xcodeproj)
+App/                         SwiftUI menu bar app
+  CloudDriveApp.swift          entry point
+  DriveManager.swift           add / remove / reveal drives
+  MenuView.swift               the menu bar UI
+  GoogleSignIn.swift           Google sign-in sheet (ASWebAuthenticationSession)
+FileProviderExt/             the "drive" that macOS loads
+  FileProviderExtension.swift  create / read / modify / delete → CloudProvider calls
+  FileProviderEnumerator.swift folder listings and change feed
+  FileProviderItem.swift       CloudItem → what Finder sees
+  FileProviderErrors.swift     cloud errors → system errors
+Packages/SyncCore/           shared logic, no UI (unit-tested)
+  CloudProvider.swift          the protocol every cloud implements
+  SimulatedCloudProvider.swift fake cloud for development
+  ProviderFactory.swift        picks a provider for each drive
+  GoogleDrive/                 Drive v3 API client and mapping
+  Auth/                        Google OAuth (PKCE) and Keychain token storage
+scripts/dev.sh               build / run / logs / test commands (VS Code tasks call these)
+```
+
+## One-time setup
+
+1. **Install Xcode** from the Mac App Store (needs about 35–40 GB free while installing). Then:
+   ```bash
+   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+   ```
+   Open Xcode once to accept the license, then go to **Settings → Accounts** and add your Apple ID.
+2. **Install Homebrew** (https://brew.sh), then XcodeGen:
+   ```bash
+   brew install xcodegen
+   ```
+3. **VS Code:** open this folder and install the recommended extensions (Swift, YAML).
+4. **Personal config:**
+   ```bash
+   cp config.local.example config.local
+   ```
+   Fill in your Team ID (Xcode → Settings → Accounts → select your team) and a unique bundle ID.
+5. Check everything is in place:
+   ```bash
+   ./scripts/dev.sh check
+   ```
+
+## Everyday use (VS Code → Terminal → Run Task…)
+
+| Task | What it does |
+|---|---|
+| **CloudDrive: Build & Run** | Builds, installs to /Applications, launches |
+| CloudDrive: Build | Build only (⇧⌘B) |
+| CloudDrive: Stream Logs | Live logs from the app and extension |
+| CloudDrive: Test SyncCore | Unit tests for the sync logic |
+| CloudDrive: Extension Status | Is macOS seeing the extension? |
+
+## Try it
+
+1. Run **Build & Run**. A drive icon appears in the menu bar.
+2. Click it → **Add Test Drive**. macOS may ask you to allow the extension
+   (System Settings → General → Login Items & Extensions → File Providers).
+3. Finder sidebar → **Locations → Test Cloud 1**: you'll see `Welcome.txt`, `Documents`, `Projects`.
+4. Create, edit, rename and delete files. Each operation shows in **Stream Logs**.
+5. Menu → ⋯ → **Simulate cloud change**: a new file appears in Finder without a refresh.
+6. Right-click a file → **Remove Download**: it stays listed but no longer uses disk space.
+7. Right-click a file or folder → **Keep Downloaded**: it downloads now and is never removed.
+
+## Storage limit
+
+Each drive can keep at most a set amount downloaded: menu bar → drive's ⋯ → **Storage limit**
+(No limit, 1, 5, 10, 25 or 50 GB; the default is no limit). The menu shows how much is downloaded.
+
+- When a drive goes over its limit, the files you haven't opened for the longest are removed from
+  this Mac. They stay in Finder and download again when you open them.
+- Items you set to **Keep Downloaded** (right-click in Finder) are never removed and don't count
+  toward the limit. A kept folder keeps everything inside it. **Stop Keeping Downloaded** undoes it.
+- Files open in an app, or with changes not yet uploaded, are skipped until they're free.
+- The limit is checked after each download and every minute while CloudDrive is running.
+
+## Connect Google Drive
+
+You create your own Google "OAuth client" once. It identifies *your* copy of CloudDrive to Google.
+It's free, and nothing is shared with anyone.
+
+1. Go to **https://console.cloud.google.com**, sign in, and create a project (top bar → project picker
+   → **New project**, e.g. "CloudDrive").
+2. **Enable the Drive API:** ☰ → **APIs & Services → Library** → search **Google Drive API** → **Enable**.
+3. **Set up the consent screen:** ☰ → **Google Auth Platform** (older consoles: *OAuth consent screen*) → **Get started**.
+   - App name: `CloudDrive`; support email: your address.
+   - Audience: **External**.
+   - Finish, then open **Audience** → **Test users** → **Add users** → add every Google account you'll connect.
+   - **Data Access** → **Add or remove scopes** → add `https://www.googleapis.com/auth/drive` → **Save**.
+4. **Create the client:** **Clients** → **Create client**.
+   - Application type: **iOS** (yes, iOS: this type works for Mac apps with a custom redirect and has no secret).
+   - Bundle ID: exactly your `APP_BUNDLE_ID` from `config.local`.
+   - **Create**, then copy the **Client ID** (ends in `.apps.googleusercontent.com`).
+5. Put it in `config.local`:
+   ```
+   GOOGLE_CLIENT_ID=1234567890-abcdefg.apps.googleusercontent.com
+   ```
+6. Run **CloudDrive: Build & Run**, then menu bar → **Connect Google Drive…** → sign in → **Allow**.
+   "Google Drive (you@gmail.com)" appears in Finder under Locations.
+
+**About "Google hasn't verified this app":** you'll see this warning because the app is in testing mode.
+Click **Continue**; it's your own app. Only test users you added can sign in.
+
+**About weekly sign-ins:** while the Google project is in *Testing*, Google expires sign-ins after **7 days**.
+When files stop syncing, use ⋯ → **Sign in again…**. Publishing the app removes this limit, but
+full-Drive access needs Google's verification, which is meant for public apps, not personal use.
+
+### How Google Drive behaves
+
+| In Finder | In Google Drive |
+|---|---|
+| Delete a file | Moved to Drive's **Trash** (recoverable for 30 days) |
+| Google Docs / Sheets / Slides | Appear as read-only `.docx` / `.xlsx` / `.pptx`. Edit them on drive.google.com, or *Save As* a copy |
+| Two files with the same name in one folder | The older keeps its name; the newer shows as `name (2).ext` (only in Finder: Drive keeps the real name) |
+| Forms, Sites, shortcuts, "Shared with me", shared drives | Not shown yet |
+| Changes made on other devices | Appear within about a minute, or right away with ⋯ → **Sync now** |
+
+## Troubleshooting
+
+- **Drive doesn't appear:** run `./scripts/dev.sh status`. If nothing is listed, make sure the app
+  is in /Applications (Build & Run does this) and the extension is enabled in System Settings.
+- **Signing errors:** check `DEVELOPMENT_TEAM` and that `APP_BUNDLE_ID` is unique. A free
+  (personal) team may not be allowed to use File Provider or app groups; if signing still
+  fails, a paid developer account ($99/yr) is needed.
+- **"Connect Google Drive…" is greyed out:** `GOOGLE_CLIENT_ID` isn't set. Fill it in `config.local` and rebuild.
+- **Google says `redirect_uri_mismatch` or `invalid_client`:** the OAuth client must be type **iOS** and its
+  Bundle ID must equal `APP_BUNDLE_ID` exactly.
+- **Google says `access_denied` / "app is being tested":** add that Google account under **Audience → Test users**.
+- **Google files stopped syncing:** ⋯ → **Sign in again…** (see weekly sign-ins above). Stream Logs shows
+  `unauthorized` when this is the cause.
+- **Stale state after code changes:** remove the drive in the menu, quit, Build & Run, add it again.
+  Last resort: `killall fileproviderd` (macOS restarts it automatically).
+
+## Roadmap
+
+1. ✅ Skeleton with simulated cloud
+2. ✅ Google Drive
+3. ✅ Storage limit: your own maximum local size; least-recently-used downloads removed first; Keep Downloaded
+4. OneDrive (Microsoft Graph), then Dropbox
+5. Conflict copies, resumable uploads for large files, launch at login, polish

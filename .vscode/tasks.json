@@ -1,0 +1,13 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "CloudDrive: Build", "type": "shell", "command": "./scripts/dev.sh build",
+      "group": { "kind": "build", "isDefault": true }, "problemMatcher": ["$gcc"] },
+    { "label": "CloudDrive: Build & Run", "type": "shell", "command": "./scripts/dev.sh run", "problemMatcher": ["$gcc"] },
+    { "label": "CloudDrive: Stream Logs", "type": "shell", "command": "./scripts/dev.sh logs", "isBackground": true, "problemMatcher": [] },
+    { "label": "CloudDrive: Test SyncCore", "type": "shell", "command": "./scripts/dev.sh test", "group": "test", "problemMatcher": ["$gcc"] },
+    { "label": "CloudDrive: Check Setup", "type": "shell", "command": "./scripts/dev.sh check", "problemMatcher": [] },
+    { "label": "CloudDrive: Extension Status", "type": "shell", "command": "./scripts/dev.sh status", "problemMatcher": [] },
+    { "label": "CloudDrive: Clean", "type": "shell", "command": "./scripts/dev.sh clean", "problemMatcher": [] }
+  ]
+}
