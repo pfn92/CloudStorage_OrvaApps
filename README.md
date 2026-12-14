@@ -93,6 +93,14 @@ Each drive can keep at most a set amount downloaded: menu bar → drive's ⋯ �
 - Files open in an app, or with changes not yet uploaded, are skipped until they're free.
 - The limit is checked after each download and every minute while CloudDrive is running.
 
+To free space yourself:
+
+- **One file or folder:** right-click it in Finder → **Remove Download**.
+- **A whole drive:** menu bar → drive's ⋯ → **Remove Downloads**. This works with or without a
+  limit. Kept items, open files and changes not yet uploaded are left alone.
+
+Removed files stay listed in Finder with a cloud icon and download again when you open them.
+
 ## Connect Google Drive
 
 You create your own Google "OAuth client" once. It identifies *your* copy of CloudDrive to Google.
