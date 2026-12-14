@@ -38,14 +38,19 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
         if cloudItem.id == CloudItem.rootID {
             return [.allowsContentEnumerating, .allowsAddingSubItems]
         }
+        var caps: NSFileProviderItemCapabilities
         if cloudItem.isFolder {
-            return [.allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
-        }
-        if cloudItem.isReadOnly {
+            caps = [.allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+        } else if cloudItem.isReadOnly {
             // e.g. a Google Doc shown as .docx: open, move or delete it, but not edit or rename.
-            return [.allowsReading, .allowsReparenting, .allowsDeleting]
+            caps = [.allowsReading, .allowsReparenting, .allowsDeleting]
+        } else {
+            caps = [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
         }
-        return [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+        // Lets Finder offer "Remove Download" once the item is synced. Kept items
+        // stay put until the user chooses "Stop Keeping Downloaded".
+        if !isPinned { caps.insert(.allowsEvicting) }
+        return caps
     }
 
     var itemVersion: NSFileProviderItemVersion {
