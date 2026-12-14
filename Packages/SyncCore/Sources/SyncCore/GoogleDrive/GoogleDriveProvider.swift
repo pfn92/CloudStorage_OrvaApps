@@ -1,7 +1,8 @@
 import Foundation
 import os
 
-/// Google Drive (My Drive) through the Drive v3 REST API.
+/// Google Drive through the Drive v3 REST API: My Drive at the top, plus a
+/// "Shared with me" folder and (for members of any) a "Shared drives" folder.
 ///
 /// - Deletes move items to Google Drive's trash, so mistakes can be undone on drive.google.com.
 /// - Google Docs/Sheets/Slides appear as read-only .docx/.xlsx/.pptx exports.
@@ -15,6 +16,10 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
     private let session: URLSession
     private let decoder = GoogleDriveMapping.makeDecoder()
     private let log = Logger(subsystem: Log.subsystem, category: "google-drive")
+
+    /// CloudDrive's own folders at the top of the drive ("Shared with me", "Shared drives").
+    /// Drives listed before they existed get them through `CacheState.pendingRefresh`.
+    public static let addedFolderIDs = [GoogleDriveMapping.sharedWithMeID, GoogleDriveMapping.sharedDrivesID]
 
     private static let api = URL(string: "https://www.googleapis.com/drive/v3/")!
     private static let uploadAPI = URL(string: "https://www.googleapis.com/upload/drive/v3/")!
@@ -30,13 +35,19 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         session = URLSession(configuration: configuration)
     }
 
-    /// Serialises token refreshes and caches the real ID of "My Drive".
+    /// Serialises token refreshes and caches the real ID of "My Drive", the shared
+    /// drives, and which shared drive each folder seen so far is in.
     private actor State {
         var tokens: OAuthTokens?
         var rootID: String?
+        var sharedDrives: [SharedDrive]?
+        /// Folder ID → shared drive ID ("" for folders outside shared drives).
+        var folderDrives: [String: String] = [:]
         private var refreshTask: Task<OAuthTokens, Error>?
 
         func setRootID(_ id: String) { rootID = id }
+        func setSharedDrives(_ drives: [SharedDrive]) { sharedDrives = drives }
+        func setFolderDrive(_ folder: String, _ drive: String) { folderDrives[folder] = drive }
 
         func accessToken(account: String, config: GoogleOAuthConfig, forceRefresh: Bool) async throws -> String {
             if tokens == nil {
@@ -82,26 +93,103 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
                              contentVersion: "0", metadataVersion: "0",
                              webURL: URL(string: "https://drive.google.com/drive/my-drive"))
         }
+        if id == GoogleDriveMapping.sharedDrivesID, try await sharedDrives(fresh: true).isEmpty {
+            throw CloudError.notFound(id: id) // shown only to members of a shared drive
+        }
+        if GoogleDriveMapping.isVirtual(id) {
+            return GoogleDriveMapping.virtualFolder(id)
+        }
+        if let drive = try await sharedDrives(fresh: false).first(where: { $0.id == id }) {
+            return try await withFinderName(GoogleDriveMapping.cloudItem(from: drive))
+        }
         return try await resolved(try await fetchFile(id))
     }
 
     public func children(of folderID: String) async throws -> [CloudItem] {
+        switch folderID {
+        case GoogleDriveMapping.sharedDrivesID:
+            return Self.dedupeNames(try await sharedDrives(fresh: true).map(GoogleDriveMapping.cloudItem(from:)))
+        case GoogleDriveMapping.sharedWithMeID:
+            // Only items whose folder this account can't see: the rest show in their folder.
+            let shared = try await listFiles("sharedWithMe = true and trashed = false", inDrive: nil)
+            return Self.dedupeNames(shared.filter { $0.parentID == GoogleDriveMapping.sharedWithMeID })
+        default:
+            var items = try await listFiles(
+                "'\(GoogleDriveMapping.driveID(folderID))' in parents and trashed = false",
+                inDrive: try await sharedDrive(containing: folderID)
+            )
+            if folderID == CloudItem.rootID {
+                items.append(GoogleDriveMapping.virtualFolder(GoogleDriveMapping.sharedWithMeID))
+                if try await !sharedDrives(fresh: true).isEmpty {
+                    items.append(GoogleDriveMapping.virtualFolder(GoogleDriveMapping.sharedDrivesID))
+                }
+            }
+            return Self.dedupeNames(items)
+        }
+    }
+
+    /// Runs a files.list query across My Drive and shared items, or within one shared drive.
+    private func listFiles(_ q: String, inDrive driveID: String?) async throws -> [CloudItem] {
         let root = try await rootID()
         var items: [CloudItem] = []
         var pageToken: String?
         repeat {
             var query: [URLQueryItem] = [
-                .init(name: "q", value: "'\(GoogleDriveMapping.driveID(folderID))' in parents and trashed = false"),
+                .init(name: "q", value: q),
                 .init(name: "fields", value: "nextPageToken,files(\(DriveFile.fields))"),
                 .init(name: "pageSize", value: "1000"),
                 .init(name: "orderBy", value: "folder,name"),
+                .init(name: "includeItemsFromAllDrives", value: "true"),
             ]
+            if let driveID {
+                query += [.init(name: "corpora", value: "drive"), .init(name: "driveId", value: driveID)]
+            }
             if let pageToken { query.append(.init(name: "pageToken", value: pageToken)) }
             let list: DriveFileList = try await getJSON("files", query: query)
+            for file in list.files { await remember(file) }
             items += list.files.compactMap { GoogleDriveMapping.cloudItem(from: $0, rootID: root) }
             pageToken = list.nextPageToken
         } while pageToken != nil
-        return Self.dedupeNames(items)
+        return items
+    }
+
+    /// The shared drives this account is a member of (cached unless `fresh`).
+    private func sharedDrives(fresh: Bool) async throws -> [SharedDrive] {
+        if !fresh, let cached = await state.sharedDrives { return cached }
+        var drives: [SharedDrive] = []
+        var pageToken: String?
+        repeat {
+            var query: [URLQueryItem] = [
+                .init(name: "pageSize", value: "100"),
+                .init(name: "fields", value: "nextPageToken,drives(\(SharedDrive.fields))"),
+            ]
+            if let pageToken { query.append(.init(name: "pageToken", value: pageToken)) }
+            let list: SharedDriveList = try await getJSON("drives", query: query)
+            drives += list.drives
+            pageToken = list.nextPageToken
+        } while pageToken != nil
+        await state.setSharedDrives(drives)
+        return drives
+    }
+
+    /// Which shared drive a folder is in (nil for My Drive and shared-with-me folders).
+    /// Listing a shared drive's folders needs it.
+    private func sharedDrive(containing folderID: String) async throws -> String? {
+        if folderID == CloudItem.rootID { return nil }
+        if let known = await state.folderDrives[folderID] { return known.isEmpty ? nil : known }
+        if try await sharedDrives(fresh: false).contains(where: { $0.id == folderID }) {
+            await state.setFolderDrive(folderID, folderID)
+            return folderID
+        }
+        let file = try await fetchFile(folderID)
+        await remember(file)
+        return file.driveId
+    }
+
+    private func remember(_ file: DriveFile) async {
+        if file.mimeType == GoogleDriveMapping.folderMimeType {
+            await state.setFolderDrive(file.id, file.driveId ?? "")
+        }
     }
 
     public func download(id: String, to localURL: URL) async throws -> CloudItem {
@@ -115,7 +203,7 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
             url.append(queryItems: [.init(name: "mimeType", value: export.mimeType)])
         } else {
             url = Self.api.appendingPathComponent("files/\(id)")
-            url.append(queryItems: [.init(name: "alt", value: "media")])
+            url.append(queryItems: [.init(name: "alt", value: "media"), Self.allDrives])
         }
         let temp = try await send { token in
             var request = URLRequest(url: url)
@@ -135,6 +223,7 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
     // MARK: - Writing
 
     public func createFolder(name: String, parentID: String) async throws -> CloudItem {
+        try Self.checkCanAdd(to: parentID)
         let body: [String: Any] = [
             "name": name,
             "mimeType": GoogleDriveMapping.folderMimeType,
@@ -145,6 +234,7 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
     }
 
     public func upload(name: String, parentID: String, from localURL: URL) async throws -> CloudItem {
+        try Self.checkCanAdd(to: parentID)
         let metadata: [String: Any] = ["name": name, "parents": [GoogleDriveMapping.driveID(parentID)]]
         let file = try await resumableUpload(method: "POST", path: "files", metadata: metadata, from: localURL)
         return try await resolved(file)
@@ -158,7 +248,11 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
     public func move(id: String, newName: String?, newParentID: String?) async throws -> CloudItem {
         var query: [URLQueryItem] = [.init(name: "fields", value: DriveFile.fields)]
         if let newParentID {
+            try Self.checkCanAdd(to: newParentID)
             let current = try await fetchFile(id)
+            guard current.parents?.isEmpty == false else {
+                throw CloudError.invalidMove("Items shared with you stay in Shared with me")
+            }
             query.append(.init(name: "addParents", value: GoogleDriveMapping.driveID(newParentID)))
             if let old = current.parents, !old.isEmpty {
                 query.append(.init(name: "removeParents", value: old.joined(separator: ",")))
@@ -189,10 +283,12 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         do {
             list = try await getJSON("changes", query: [
                 .init(name: "pageToken", value: cursor),
-                .init(name: "fields", value: "nextPageToken,newStartPageToken,changes(fileId,removed,file(\(DriveFile.fields)))"),
+                .init(name: "fields", value: "nextPageToken,newStartPageToken,"
+                    + "changes(changeType,fileId,removed,file(\(DriveFile.fields)),driveId,drive(\(SharedDrive.fields)))"),
                 .init(name: "pageSize", value: "1000"),
                 .init(name: "includeRemoved", value: "true"),
-                .init(name: "restrictToMyDrive", value: "true"),
+                // My Drive, shared drives and files shared with this account.
+                .init(name: "includeItemsFromAllDrives", value: "true"),
             ])
         } catch CloudError.notFound {
             throw CloudError.cursorExpired
@@ -201,17 +297,36 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         var updated: [CloudItem] = []
         var deleted: [String] = []
         var touchedFolders: [String] = []
+        func touch(_ folder: String) {
+            if !touchedFolders.contains(folder) { touchedFolders.append(folder) }
+        }
+        var drivesChanged = false
         for change in list.changes {
-            guard let fileID = change.fileId ?? change.file?.id, fileID != root else { continue }
-            if let parent = change.file?.parents?.first {
-                let folder = parent == root ? CloudItem.rootID : parent
-                if !touchedFolders.contains(folder) { touchedFolders.append(folder) }
+            if change.changeType == "drive" {
+                // Joined, renamed or left a shared drive.
+                drivesChanged = true
+                if change.removed == true, let driveID = change.driveId { deleted.append(driveID) }
+                continue
             }
-            if change.removed != true, let file = change.file,
-               let item = GoogleDriveMapping.cloudItem(from: file, rootID: root) {
+            guard let fileID = change.fileId ?? change.file?.id, fileID != root else { continue }
+            if let file = change.file { await remember(file) }
+            let item = change.removed == true ? nil : change.file.flatMap { GoogleDriveMapping.cloudItem(from: $0, rootID: root) }
+            if let item {
                 updated.append(item)
+                touch(item.parentID)
             } else {
                 deleted.append(fileID)
+                if let parent = change.file?.parents?.first { touch(parent == root ? CloudItem.rootID : parent) }
+            }
+        }
+        if drivesChanged {
+            // Listing "Shared drives" again sends every drive with its Finder name.
+            let drives = try await sharedDrives(fresh: true)
+            if drives.isEmpty {
+                deleted.append(GoogleDriveMapping.sharedDrivesID)
+            } else {
+                updated.append(GoogleDriveMapping.virtualFolder(GoogleDriveMapping.sharedDrivesID))
+                touch(GoogleDriveMapping.sharedDrivesID)
             }
         }
         updated = await withFinderNames(updated, folders: touchedFolders)
@@ -232,6 +347,21 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
     }
 
     private static let fileFields = [URLQueryItem(name: "fields", value: DriveFile.fields)]
+    /// Lets files and changes calls reach shared drives.
+    private static let allDrives = URLQueryItem(name: "supportsAllDrives", value: "true")
+
+    /// "Shared with me" and "Shared drives" are CloudDrive's own folders: nothing can be put in them.
+    private static func checkCanAdd(to folderID: String) throws {
+        if GoogleDriveMapping.isVirtual(folderID) {
+            throw CloudError.invalidMove("Nothing can be added to \(GoogleDriveMapping.virtualFolder(folderID).name)")
+        }
+    }
+
+    /// A shared drive with the name it has in "Shared drives" (two drives may share a name).
+    private func withFinderName(_ item: CloudItem) async throws -> CloudItem {
+        guard let listed = try? await children(of: item.parentID).first(where: { $0.id == item.id }) else { return item }
+        return listed
+    }
 
     private func fetchFile(_ id: String) async throws -> DriveFile {
         try await getJSON("files/\(id)", query: Self.fileFields)
@@ -316,6 +446,8 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         _ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]?
     ) async throws -> T {
         var url = Self.api.appendingPathComponent(path)
+        var query = query
+        if path.hasPrefix("files") || path.hasPrefix("changes") { query.append(Self.allDrives) }
         if !query.isEmpty { url.append(queryItems: query) }
         let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
 
@@ -340,6 +472,7 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         start.append(queryItems: [
             .init(name: "uploadType", value: "resumable"),
             .init(name: "fields", value: DriveFile.fields),
+            Self.allDrives,
         ])
         let metadataData = try JSONSerialization.data(withJSONObject: metadata)
 

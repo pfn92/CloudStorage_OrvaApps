@@ -38,15 +38,24 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
         if cloudItem.id == CloudItem.rootID {
             return [.allowsContentEnumerating, .allowsAddingSubItems]
         }
+        // What the cloud allows decides what Finder offers (shared items may allow little).
+        let item = cloudItem
         var caps: NSFileProviderItemCapabilities
-        if cloudItem.isFolder {
-            caps = [.allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming, .allowsReparenting, .allowsDeleting]
-        } else if cloudItem.isReadOnly {
-            // e.g. a Google Doc shown as .docx: open, move or delete it, but not edit or rename.
-            caps = [.allowsReading, .allowsReparenting, .allowsDeleting]
+        if item.isFolder {
+            caps = [.allowsContentEnumerating]
+            if item.canAddChildren { caps.insert(.allowsAddingSubItems) }
+            if item.canRename { caps.insert(.allowsRenaming) }
         } else {
-            caps = [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting, .allowsDeleting]
+            caps = [.allowsReading]
+            // Read-only, e.g. a Google Doc shown as .docx or a file shared to view:
+            // open, move or delete it, but not edit or rename.
+            if !item.isReadOnly {
+                caps.insert(.allowsWriting)
+                if item.canRename { caps.insert(.allowsRenaming) }
+            }
         }
+        if item.canMove { caps.insert(.allowsReparenting) }
+        if item.canDelete { caps.insert(.allowsDeleting) }
         // Lets Finder offer "Remove Download" once the item is synced. Kept items
         // stay put until the user chooses "Stop Keeping Downloaded".
         if !isPinned { caps.insert(.allowsEvicting) }

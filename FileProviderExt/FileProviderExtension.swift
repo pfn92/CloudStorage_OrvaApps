@@ -36,6 +36,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         activity = try? SyncActivityStore.forDomain(domain.identifier.rawValue)
         super.init()
         activity?.dropTransfers(notFrom: getpid())
+        if DriveDomain.kind(of: domain.identifier.rawValue) == .googleDrive {
+            // macOS listed the top of older drives before "Shared with me" and "Shared
+            // drives" existed: send them with the next changes (cheap, and harmless if known).
+            try? cache?.update { $0.pendingRefresh.formUnion(GoogleDriveProvider.addedFolderIDs) }
+        }
         log.info("started for domain \(domain.identifier.rawValue, privacy: .public)")
     }
 

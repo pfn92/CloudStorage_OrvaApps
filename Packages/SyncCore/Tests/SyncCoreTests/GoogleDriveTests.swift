@@ -46,6 +46,59 @@ import Testing
         #expect(GoogleDriveMapping.cloudItem(from: file(), rootID: root)?.webURL == nil)
     }
 
+    @Test func sharedItemWithHiddenFolderGoesInSharedWithMe() throws {
+        var shared = file(parents: nil)
+        #expect(GoogleDriveMapping.cloudItem(from: shared, rootID: root) == nil) // not shared: nowhere to show it
+        shared.sharedWithMeTime = Date(timeIntervalSince1970: 5)
+        let item = try #require(GoogleDriveMapping.cloudItem(from: shared, rootID: root))
+        #expect(item.parentID == GoogleDriveMapping.sharedWithMeID)
+        #expect(!item.canMove)
+    }
+
+    @Test func sharedItemWithVisibleFolderStaysInIt() throws {
+        var shared = file(parents: ["sharedFolder"])
+        shared.sharedWithMeTime = Date(timeIntervalSince1970: 5)
+        let item = try #require(GoogleDriveMapping.cloudItem(from: shared, rootID: root))
+        #expect(item.parentID == "sharedFolder" && item.canMove)
+    }
+
+    @Test func followsPermissions() throws {
+        var viewOnly = file()
+        viewOnly.capabilities = .init(canEdit: false, canRename: false, canTrash: false, canAddChildren: nil, canMoveItemWithinDrive: false)
+        let item = try #require(GoogleDriveMapping.cloudItem(from: viewOnly, rootID: root))
+        #expect(item.isReadOnly && !item.canRename && !item.canDelete && !item.canMove)
+
+        var folder = file(name: "In", mime: GoogleDriveMapping.folderMimeType)
+        folder.capabilities = .init(canEdit: false, canRename: true, canTrash: true, canAddChildren: false, canMoveItemWithinDrive: true)
+        let mapped = try #require(GoogleDriveMapping.cloudItem(from: folder, rootID: root))
+        #expect(!mapped.isReadOnly && !mapped.canAddChildren && mapped.canRename)
+
+        // No capabilities reported: everything allowed, as before.
+        let plain = try #require(GoogleDriveMapping.cloudItem(from: file(), rootID: root))
+        #expect(plain.canRename && plain.canDelete && plain.canMove && plain.canAddChildren && !plain.isReadOnly)
+    }
+
+    @Test func sharedDrivesAndOwnFolders() {
+        let drive = GoogleDriveMapping.cloudItem(from: SharedDrive(id: "0ADRIVE", name: "Team/Design", createdTime: nil, capabilities: .init(canAddChildren: false)))
+        #expect(drive.parentID == GoogleDriveMapping.sharedDrivesID && drive.name == "Team:Design")
+        #expect(drive.isFolder && !drive.canAddChildren && !drive.canRename && !drive.canDelete && !drive.canMove)
+
+        let shared = GoogleDriveMapping.virtualFolder(GoogleDriveMapping.sharedWithMeID)
+        #expect(shared.name == "Shared with me" && shared.parentID == CloudItem.rootID && !shared.canAddChildren)
+        #expect(GoogleDriveMapping.virtualFolder(GoogleDriveMapping.sharedDrivesID).name == "Shared drives")
+
+        // A real folder with the same name is the one renamed.
+        let real = CloudItem(id: "r", parentID: CloudItem.rootID, name: "Shared with me", isFolder: true, created: Date(timeIntervalSince1970: 9))
+        let names = GoogleDriveProvider.dedupeNames([real, shared]).map(\.name)
+        #expect(names == ["Shared with me (2)", "Shared with me"])
+    }
+
+    @Test func oldStoredItemsAllowEverything() throws {
+        let json = #"{"id":"a","parentID":"root","name":"a","isFolder":false,"size":1,"created":0,"modified":0,"contentVersion":"1","metadataVersion":"1"}"#
+        let item = try JSONDecoder().decode(CloudItem.self, from: Data(json.utf8))
+        #expect(item.canRename && item.canDelete && item.canMove && item.canAddChildren)
+    }
+
     @Test func skipsUnsupportedTrashedAndOrphans() {
         #expect(GoogleDriveMapping.cloudItem(from: file(mime: "application/vnd.google-apps.form"), rootID: root) == nil)
         #expect(GoogleDriveMapping.cloudItem(from: file(mime: "application/vnd.google-apps.shortcut"), rootID: root) == nil)

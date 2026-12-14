@@ -71,7 +71,8 @@ extension CloudProvider {
         let copyName = ConflictNaming.copyName(for: name, at: date)
         do {
             return try await upload(name: copyName, parentID: parentID, from: localURL)
-        } catch CloudError.notFound {
+        } catch CloudError.notFound, CloudError.invalidMove {
+            // The folder is gone, or takes no new files (e.g. "Shared with me"): keep the copy at the top.
             return try await upload(name: copyName, parentID: CloudItem.rootID, from: localURL)
         }
     }

@@ -27,6 +27,13 @@ public struct CloudItem: Codable, Hashable, Sendable {
     public var checksumMD5: String?
     /// Where the item opens in a web browser, when the cloud has one (Google Drive does).
     public var webURL: URL?
+    /// What the cloud lets this account do with the item. Items in your own drive allow
+    /// everything; shared items may not (e.g. a file someone shared with you to view).
+    public var canRename: Bool
+    public var canDelete: Bool
+    public var canMove: Bool
+    /// Folders only: new files and folders may be put in it.
+    public var canAddChildren: Bool
 
     public init(
         id: String,
@@ -40,7 +47,11 @@ public struct CloudItem: Codable, Hashable, Sendable {
         metadataVersion: String = "1",
         isReadOnly: Bool = false,
         checksumMD5: String? = nil,
-        webURL: URL? = nil
+        webURL: URL? = nil,
+        canRename: Bool = true,
+        canDelete: Bool = true,
+        canMove: Bool = true,
+        canAddChildren: Bool = true
     ) {
         self.id = id
         self.parentID = parentID
@@ -54,10 +65,15 @@ public struct CloudItem: Codable, Hashable, Sendable {
         self.isReadOnly = isReadOnly
         self.checksumMD5 = checksumMD5
         self.webURL = webURL
+        self.canRename = canRename
+        self.canDelete = canDelete
+        self.canMove = canMove
+        self.canAddChildren = canAddChildren
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, parentID, name, isFolder, size, created, modified, contentVersion, metadataVersion, isReadOnly, checksumMD5, webURL
+        case canRename, canDelete, canMove, canAddChildren
     }
 
     /// Also reads stores written by milestone 1, where versions were integers.
@@ -79,6 +95,10 @@ public struct CloudItem: Codable, Hashable, Sendable {
         isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
         checksumMD5 = try c.decodeIfPresent(String.self, forKey: .checksumMD5)
         webURL = try c.decodeIfPresent(URL.self, forKey: .webURL)
+        canRename = try c.decodeIfPresent(Bool.self, forKey: .canRename) ?? true
+        canDelete = try c.decodeIfPresent(Bool.self, forKey: .canDelete) ?? true
+        canMove = try c.decodeIfPresent(Bool.self, forKey: .canMove) ?? true
+        canAddChildren = try c.decodeIfPresent(Bool.self, forKey: .canAddChildren) ?? true
     }
 }
 
