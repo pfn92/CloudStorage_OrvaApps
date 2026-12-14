@@ -6,7 +6,8 @@ struct CloudDriveApp: App {
     @StateObject private var drives = DriveManager()
 
     var body: some Scene {
-        MenuBarExtra("CloudDrive", systemImage: "externaldrive.badge.icloud") {
+        // The icon gets a warning badge when a drive needs you (signed out or switched off).
+        MenuBarExtra("CloudDrive", systemImage: drives.needsAttention ? "exclamationmark.icloud" : "externaldrive.badge.icloud") {
             MenuView()
                 .environmentObject(drives)
         }

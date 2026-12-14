@@ -13,7 +13,9 @@ Built on Apple's **File Provider** framework (the one iCloud Drive, Dropbox and 
 - ✅ **Google Drive** (My Drive): secure sign-in, tokens in the Keychain, live changes from other devices
 - ✅ A **simulated cloud** for testing without an account
 - ✅ **Storage limit** per drive: least recently used downloads are removed first; **Keep Downloaded** in Finder
-- ⏳ OneDrive, Dropbox, conflicts: see Roadmap
+- ✅ **Conflicted copies**: edits made on two devices at once are both kept
+- ✅ **Sign-in warnings** when Google signs a drive out, and **Open at Login**
+- ⏳ OneDrive, Dropbox: see Roadmap
 
 ## Layout
 
@@ -101,6 +103,25 @@ To free space yourself:
 
 Removed files stay listed in Finder with a cloud icon and download again when you open them.
 
+## Conflicts
+
+If a file changes in the cloud (on another device) while you edit it on this Mac, neither version
+is lost. The cloud version stays under the original name, and your edits are saved next to it as
+`Name (conflicted copy 2026-12-14 15.30).ext`. Compare the two and delete the one you don't need.
+
+If the file was deleted in the cloud while you edited it, your edits come back as a conflicted copy,
+in the same folder if it still exists, otherwise at the top of the drive.
+
+## Staying signed in and syncing
+
+- CloudDrive checks each Google drive's sign-in every few minutes. If Google signs it out, the
+  menu bar icon shows a warning, you get a notification, and the drive shows **Sign In…**.
+- While your Google OAuth client is in **Testing**, Google ends sign-ins after 7 days. To stop
+  that, in the Google console open **Audience** and click **Publish app**. For your own use you
+  don't need Google's verification; you'll see an "unverified app" screen once when signing in.
+- **Open at Login** (in the menu, on by default) starts CloudDrive when you log in, so drives
+  keep syncing after a restart.
+
 ## Connect Google Drive
 
 You create your own Google "OAuth client" once. It identifies *your* copy of CloudDrive to Google.
@@ -164,4 +185,5 @@ full-Drive access needs Google's verification, which is meant for public apps, n
 2. ✅ Google Drive
 3. ✅ Storage limit: your own maximum local size; least-recently-used downloads removed first; Keep Downloaded
 4. OneDrive (Microsoft Graph), then Dropbox
-5. Conflict copies, resumable uploads for large files, launch at login, polish
+5. ✅ Conflicted copies, resumable uploads for large files, sign-in warnings, open at login
+6. Sync status in the menu, Finder "Copy link / Open in browser", Shared drives

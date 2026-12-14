@@ -157,23 +157,48 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             try? cache?.update { $0.touch(id: id, at: used) }
         }
 
-        // TODO(milestone 5): compare `version` with the cloud's version and keep a
-        // conflict copy when both sides changed.
-        return perform("modify \(id)", { provider -> CloudItem in
-            var result = try await provider.item(id: id)
+        // The cloud version this Mac's copy was based on: if the cloud has moved on since,
+        // both sides changed and this Mac's edits are kept as a conflicted copy.
+        let baseContent = String(data: version.contentVersion, encoding: .utf8)
+        let name = item.filename
+        let parentID = item.parentItemIdentifier.cloudID
+        return perform("modify \(id)", { provider -> (CloudItem, conflict: Bool) in
+            var conflict = false
+            var result: CloudItem
+            if let contents {
+                switch try await provider.saveContents(
+                    id: id, name: name, parentID: parentID, from: contents, baseContentVersion: baseContent
+                ) {
+                case .saved(let item):
+                    result = item
+                case .conflict(let current, let copy):
+                    self.log.notice("conflict on \(id, privacy: .public): kept this Mac's edits as \(copy.id, privacy: .public)")
+                    result = current
+                    conflict = true
+                case .deletedInCloud(let copy):
+                    self.log.notice("\(id, privacy: .public) was deleted in the cloud: kept this Mac's edits as \(copy.id, privacy: .public)")
+                    self.signalWorkingSet()
+                    throw CloudError.notFound(id: id)
+                }
+            } else {
+                result = try await provider.item(id: id)
+            }
             if newName != nil || newParentID != nil {
                 result = try await provider.move(id: id, newName: newName, newParentID: newParentID)
             }
-            if let contents {
-                result = try await provider.update(id: id, contentsFrom: contents)
-            }
-            return result
+            return (result, conflict)
         }) { result in
             switch result {
             // Other fields (tags, dates, xattrs) are accepted but not stored yet.
-            case .success(let item):
-                if let contents { self.recordDownload(id: id, at: contents) }
-                completionHandler(self.makeItem(item), [], false, nil)
+            case .success(let (item, conflict)):
+                if conflict {
+                    // Put the cloud's version back in place here, and show the copy.
+                    completionHandler(self.makeItem(item), [], true, nil)
+                    self.signalWorkingSet()
+                } else {
+                    if let contents { self.recordDownload(id: id, at: contents) }
+                    completionHandler(self.makeItem(item), [], false, nil)
+                }
             case .failure(let error): completionHandler(nil, [], false, error)
             }
         }
@@ -234,7 +259,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
         log.info("\(keep ? "keep" : "stop keeping", privacy: .public) downloaded: \(ids.count) item(s)")
         // Re-send the items so macOS applies the new policy (downloads them, or lets them go).
-        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
+        signalWorkingSet()
         completionHandler(nil)
         if !keep { enforceLimit(protecting: []) }
         return Progress()
@@ -261,6 +286,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     }
 
     // MARK: - Helpers
+
+    /// Asks macOS to fetch changes now, e.g. so a new conflicted copy shows up.
+    private func signalWorkingSet() {
+        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
+    }
 
     /// Runs one cloud operation, wiring up progress, cancellation and error mapping.
     private func perform<T>(

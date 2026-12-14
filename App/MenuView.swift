@@ -52,6 +52,23 @@ struct MenuView: View {
             .disabled(!drives.isGoogleConfigured || drives.isBusy)
             .help(drives.isGoogleConfigured ? "Sign in with Google" : "Set GOOGLE_CLIENT_ID in config.local and rebuild")
 
+            Toggle("Open at Login", isOn: Binding(
+                get: { drives.opensAtLogin },
+                set: { drives.setOpensAtLogin($0) }
+            ))
+            .toggleStyle(.checkbox)
+            .help("Start CloudDrive when you log in, so your drives keep syncing")
+            if drives.loginItemNeedsApproval {
+                HStack {
+                    Text("Allow CloudDrive in Login Items to finish.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Open Settings…") { drives.openLoginItemsSettings() }
+                        .font(.caption)
+                }
+            }
+
             HStack {
                 Button("Add Test Drive") {
                     Task { await drives.addTestDrive() }
@@ -81,6 +98,18 @@ private struct DriveRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 24)
+            }
+            if drives.isSignedOut(domain) {
+                HStack {
+                    Label("Signed out: not syncing", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Sign In…") { Task { await drives.reconnect(domain) } }
+                        .font(.caption)
+                        .disabled(drives.isBusy)
+                }
+                .padding(.leading, 24)
             }
             if drives.isTurnedOff(domain) {
                 HStack {

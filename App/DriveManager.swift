@@ -1,7 +1,9 @@
 import AppKit
 import FileProvider
 import os
+import ServiceManagement
 import SyncCore
+import UserNotifications
 
 /// Adds, removes and inspects drives (File Provider domains).
 @MainActor
@@ -13,6 +15,13 @@ final class DriveManager: ObservableObject {
     @Published var lastError: String?
     /// Per drive: what's downloaded and the size limit (keyed by domain identifier).
     @Published private(set) var cacheStates: [String: CacheState] = [:]
+    /// Drives whose sign-in expired or was revoked (domain identifiers). They don't
+    /// sync until the user signs in again.
+    @Published private(set) var signedOut: Set<String> = []
+    /// Whether CloudDrive starts when you log in, so drives keep syncing after a restart.
+    @Published private(set) var opensAtLogin = false
+    /// macOS wants the user to allow CloudDrive in Login Items before it can start at login.
+    @Published private(set) var loginItemNeedsApproval = false
 
     /// Choices in each drive's "Storage limit" menu; nil means no limit.
     static let limitChoices: [Int64?] = ([nil, 1, 5, 10, 25, 50] as [Int64?]).map { $0.map { $0 * 1_000_000_000 } }
@@ -26,12 +35,23 @@ final class DriveManager: ObservableObject {
     /// How often cloud drives are checked for changes made on other devices.
     /// macOS doesn't poll a File Provider on its own, so the app does it.
     static let syncInterval: Duration = .seconds(60)
+    /// Sign-ins are checked every this many sync ticks (and at launch and after sleep).
+    private static let signInCheckEvery = 5
     private var syncTimer: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
 
     init() {
-        Task { await refresh() }
+        setUpLaunchAtLogin()
+        Task {
+            await refresh()
+            await checkSignIns()
+        }
         startSyncTimer()
+    }
+
+    /// Something needs the user: a drive is signed out or switched off.
+    var needsAttention: Bool {
+        !signedOut.isEmpty || drives.contains(where: isTurnedOff)
     }
 
     func kind(of domain: NSFileProviderDomain) -> ProviderKind? {
@@ -86,8 +106,85 @@ final class DriveManager: ObservableObject {
             let tokens = try await googleSignIn.signIn(config: try GoogleOAuthConfig.fromBundle())
             try TokenStore.save(tokens, account: domain.identifier.rawValue)
             try await NSFileProviderManager(for: domain)?.signalErrorResolved(NSFileProviderError(.notAuthenticated))
+            signedOut.remove(domain.identifier.rawValue)
             lastError = nil
+            await syncNow(domain)
         }
+    }
+
+    // MARK: - Sign-in health
+
+    func isSignedOut(_ domain: NSFileProviderDomain) -> Bool {
+        signedOut.contains(domain.identifier.rawValue)
+    }
+
+    /// Makes one small request per cloud drive to find sign-ins that expired or were
+    /// revoked (Google ends sign-ins after 7 days while an OAuth app is in "Testing").
+    /// Without this a drive just stops syncing with nothing to say why.
+    func checkSignIns() async {
+        for domain in drives where kind(of: domain)?.usesOAuth == true && domain.userEnabled {
+            let id = domain.identifier.rawValue
+            do {
+                let provider = try ProviderFactory.makeProvider(domainIdentifier: id, displayName: domain.displayName)
+                _ = try await provider.currentCursor()
+                signedOut.remove(id)
+            } catch CloudError.unauthorized {
+                if signedOut.insert(id).inserted {
+                    log.notice("\(id, privacy: .public) is signed out")
+                    await notifySignedOut(domain)
+                }
+            } catch {
+                // Offline or a server hiccup: says nothing about the sign-in.
+                log.debug("sign-in check of \(id, privacy: .public) inconclusive: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    private func notifySignedOut(_ domain: NSFileProviderDomain) async {
+        let center = UNUserNotificationCenter.current()
+        guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(domain.displayName) stopped syncing"
+        content.body = "Google signed CloudDrive out. Click the CloudDrive icon in the menu bar and choose Sign In."
+        let request = UNNotificationRequest(identifier: "signedOut.\(domain.identifier.rawValue)", content: content, trigger: nil)
+        try? await center.add(request)
+    }
+
+    // MARK: - Open at login
+
+    /// Turns "open at login" on the first time CloudDrive runs: a sync app that isn't
+    /// running doesn't sync. The user can switch it off in the menu.
+    private func setUpLaunchAtLogin() {
+        let key = "didSetUpLaunchAtLogin"
+        if !UserDefaults.standard.bool(forKey: key) {
+            UserDefaults.standard.set(true, forKey: key)
+            setOpensAtLogin(true)
+        } else {
+            readLoginItemStatus()
+        }
+    }
+
+    func setOpensAtLogin(_ on: Bool) {
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            report(on ? "Couldn't turn on Open at Login" : "Couldn't turn off Open at Login", error)
+        }
+        readLoginItemStatus()
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    private func readLoginItemStatus() {
+        let status = SMAppService.mainApp.status
+        opensAtLogin = status == .enabled || status == .requiresApproval
+        loginItemNeedsApproval = status == .requiresApproval
     }
 
     // MARK: - Managing drives
@@ -210,18 +307,24 @@ final class DriveManager: ObservableObject {
 
     private func startSyncTimer() {
         syncTimer = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.syncInterval)
                 guard let self else { return }
+                tick += 1
                 await self.syncCloudDrives()
                 await self.maintainCaches()
+                if tick % Self.signInCheckEvery == 0 { await self.checkSignIns() }
             }
         }
         // After sleep the timer may be far behind: check right away.
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in await self?.syncCloudDrives() }
+            Task { @MainActor in
+                await self?.syncCloudDrives()
+                await self?.checkSignIns()
+            }
         }
     }
 
