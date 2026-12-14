@@ -7,12 +7,14 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
     private let container: NSFileProviderItemIdentifier
     private let provider: any CloudProvider
     private let cache: DownloadCache?
+    private let activity: SyncActivityStore?
     private let log = Logger(subsystem: Log.subsystem, category: "enumerator")
 
-    init(container: NSFileProviderItemIdentifier, provider: any CloudProvider, cache: DownloadCache?) {
+    init(container: NSFileProviderItemIdentifier, provider: any CloudProvider, cache: DownloadCache?, activity: SyncActivityStore?) {
         self.container = container
         self.provider = provider
         self.cache = cache
+        self.activity = activity
     }
 
     func invalidate() {}
@@ -65,8 +67,10 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
                     observer.didDeleteItems(withIdentifiers: changes.deletedIDs.map { NSFileProviderItemIdentifier(cloudID: $0) })
                 }
                 log.debug("changes since \(since, privacy: .public): \(updated.count) updated, \(changes.deletedIDs.count) deleted")
+                if container == .workingSet { activity?.checked(error: nil) }
                 observer.finishEnumeratingChanges(upTo: Self.anchor(changes.newCursor), moreComing: changes.hasMore)
             } catch {
+                if container == .workingSet { activity?.checked(error: error) }
                 observer.finishEnumeratingWithError(FileProviderErrors.map(error))
             }
         }

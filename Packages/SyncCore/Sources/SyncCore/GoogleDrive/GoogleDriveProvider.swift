@@ -79,7 +79,8 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         if id == CloudItem.rootID {
             _ = try await rootID()
             return CloudItem(id: CloudItem.rootID, parentID: CloudItem.rootID, name: displayName, isFolder: true,
-                             contentVersion: "0", metadataVersion: "0")
+                             contentVersion: "0", metadataVersion: "0",
+                             webURL: URL(string: "https://drive.google.com/drive/my-drive"))
         }
         return try await resolved(try await fetchFile(id))
     }

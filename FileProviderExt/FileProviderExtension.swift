@@ -1,3 +1,4 @@
+import AppKit
 import FileProvider
 import os
 import SyncCore
@@ -15,6 +16,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     /// Downloads, last-used dates, kept items and the size limit for this drive.
     private let cache: DownloadCache?
     private let cacheGate = CacheGate()
+    /// What the menu shows: transfers in progress, last sync, failures.
+    private let activity: SyncActivityStore?
     private let log = Logger(subsystem: Log.subsystem, category: "extension")
 
     required init(domain: NSFileProviderDomain) {
@@ -30,7 +33,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 .error("cannot start provider: \(String(describing: error), privacy: .public)")
         }
         cache = try? DownloadCache.forDomain(domain.identifier.rawValue)
+        activity = try? SyncActivityStore.forDomain(domain.identifier.rawValue)
         super.init()
+        activity?.dropTransfers(notFrom: getpid())
         log.info("started for domain \(domain.identifier.rawValue, privacy: .public)")
     }
 
@@ -66,7 +71,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     ) -> Progress {
         let id = itemIdentifier.cloudID
         let tempDir = temporaryDirectory()
-        return perform("download \(id)", { provider -> (URL, CloudItem) in
+        return perform("download \(id)", track: .init(kind: .download, name: id), { provider -> (URL, CloudItem) in
             let url = tempDir.appendingPathComponent(UUID().uuidString)
             let item = try await provider.download(id: id, to: url)
             return (url, item)
@@ -103,8 +108,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
 
         let tempDir = temporaryDirectory()
-        return perform("create \(name)", { provider -> CloudItem in
-            let isFolder = type.conforms(to: .folder)
+        let isFolder = type.conforms(to: .folder)
+        let track = Tracking(
+            kind: isFolder ? nil : .upload, name: name, action: isFolder ? "create folder" : "upload",
+            failureKey: "new:\(parentID)/\(name)"
+        )
+        return perform("create \(name)", track: track, { provider -> CloudItem in
             var source: URL?
             if !isFolder {
                 if let url {
@@ -162,7 +171,14 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let baseContent = String(data: version.contentVersion, encoding: .utf8)
         let name = item.filename
         let parentID = item.parentItemIdentifier.cloudID
-        return perform("modify \(id)", { provider -> (CloudItem, conflict: Bool) in
+        // Only uploads, renames and moves are reported if they fail; other fields aren't stored.
+        let track = Tracking(
+            kind: contents != nil ? .upload : nil,
+            name: name,
+            action: contents != nil ? "upload" : "rename or move",
+            failureKey: contents != nil || newName != nil || newParentID != nil ? id : nil
+        )
+        return perform("modify \(id)", track: track, { provider -> (CloudItem, conflict: Bool) in
             var conflict = false
             var result: CloudItem
             if let contents {
@@ -212,7 +228,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         completionHandler: @escaping (Error?) -> Void
     ) -> Progress {
         let id = identifier.cloudID
-        return perform("delete \(id)", { provider in
+        return perform("delete \(id)", track: .init(name: "an item", action: "delete", failureKey: id), { provider in
             do {
                 try await provider.delete(id: id)
             } catch CloudError.notFound {
@@ -232,7 +248,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         guard let provider else { throw NSFileProviderError(.notAuthenticated) }
-        return FileProviderEnumerator(container: containerItemIdentifier, provider: provider, cache: cache)
+        return FileProviderEnumerator(container: containerItemIdentifier, provider: provider, cache: cache, activity: activity)
     }
 
     // MARK: - Keep Downloaded (Finder actions)
@@ -246,6 +262,16 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         switch actionIdentifier.rawValue {
         case CacheActions.keepDownloaded: keep = true
         case CacheActions.stopKeeping: keep = false
+        case WebLinkActions.copyLink:
+            return withWebLinks(itemIdentifiers, completionHandler) { urls in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(urls.map(\.absoluteString).joined(separator: "\n"), forType: .string)
+            }
+        case WebLinkActions.openInBrowser:
+            // A few at most: selecting a whole folder's files shouldn't open 200 tabs.
+            return withWebLinks(itemIdentifiers, completionHandler) { urls in
+                for url in urls.prefix(10) { NSWorkspace.shared.open(url) }
+            }
         default:
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
             return Progress()
@@ -263,6 +289,35 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         completionHandler(nil)
         if !keep { enforceLimit(protecting: []) }
         return Progress()
+    }
+
+    // MARK: - Web links (Finder actions)
+
+    /// Looks up the items' web pages, then hands them to `use` on the main thread.
+    private func withWebLinks(
+        _ identifiers: [NSFileProviderItemIdentifier],
+        _ completionHandler: @escaping (Error?) -> Void,
+        use: @escaping @MainActor ([URL]) -> Void
+    ) -> Progress {
+        let ids = identifiers.map(\.cloudID)
+        return perform("web links for \(ids.count) item(s)", { provider -> [URL] in
+            var urls: [URL] = []
+            for id in ids {
+                if let url = try await provider.item(id: id).webURL { urls.append(url) }
+            }
+            guard !urls.isEmpty else { throw CloudError.misconfigured("This drive has no web pages to open.") }
+            return urls
+        }) { result in
+            switch result {
+            case .success(let urls):
+                DispatchQueue.main.async {
+                    use(urls)
+                    completionHandler(nil)
+                }
+            case .failure(let error):
+                completionHandler(error)
+            }
+        }
     }
 
     // MARK: - Download cache
@@ -292,9 +347,20 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
     }
 
-    /// Runs one cloud operation, wiring up progress, cancellation and error mapping.
+    /// How an operation shows up in the menu: as a transfer while it runs, and as a
+    /// failure if it fails for a reason worth reporting.
+    private struct Tracking {
+        var kind: SyncActivity.Kind?
+        var name: String
+        var action = ""
+        var failureKey: String?
+    }
+
+    /// Runs one cloud operation, wiring up progress, cancellation, error mapping and
+    /// (when `track` is given) the sync status the menu shows.
     private func perform<T>(
         _ label: String,
+        track: Tracking? = nil,
         _ work: @escaping (any CloudProvider) async throws -> T,
         completion: @escaping (Result<T, Error>) -> Void
     ) -> Progress {
@@ -304,14 +370,22 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return progress
         }
         let log = self.log
+        let activity = track == nil ? nil : self.activity
+        let token = track?.kind.flatMap { kind in activity?.begin(kind, name: track?.name ?? "") }
+        let finish = { (error: Error?) in
+            guard let track else { return }
+            activity?.finish(token, failureKey: track.failureKey, name: track.name, action: track.action, error: error)
+        }
         let task = Task {
             do {
                 let value = try await work(provider)
                 progress.completedUnitCount = 1
                 log.debug("\(label, privacy: .public): ok")
+                finish(nil)
                 completion(.success(value))
             } catch {
                 log.error("\(label, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                finish(error)
                 completion(.failure(FileProviderErrors.map(error)))
             }
         }

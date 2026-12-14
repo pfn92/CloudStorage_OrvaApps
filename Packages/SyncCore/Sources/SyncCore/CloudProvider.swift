@@ -25,6 +25,8 @@ public struct CloudItem: Codable, Hashable, Sendable {
     public var isReadOnly: Bool
     /// MD5 of the file's bytes, when the cloud reports one (Google Drive does).
     public var checksumMD5: String?
+    /// Where the item opens in a web browser, when the cloud has one (Google Drive does).
+    public var webURL: URL?
 
     public init(
         id: String,
@@ -37,7 +39,8 @@ public struct CloudItem: Codable, Hashable, Sendable {
         contentVersion: String = "1",
         metadataVersion: String = "1",
         isReadOnly: Bool = false,
-        checksumMD5: String? = nil
+        checksumMD5: String? = nil,
+        webURL: URL? = nil
     ) {
         self.id = id
         self.parentID = parentID
@@ -50,10 +53,11 @@ public struct CloudItem: Codable, Hashable, Sendable {
         self.metadataVersion = metadataVersion
         self.isReadOnly = isReadOnly
         self.checksumMD5 = checksumMD5
+        self.webURL = webURL
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, parentID, name, isFolder, size, created, modified, contentVersion, metadataVersion, isReadOnly, checksumMD5
+        case id, parentID, name, isFolder, size, created, modified, contentVersion, metadataVersion, isReadOnly, checksumMD5, webURL
     }
 
     /// Also reads stores written by milestone 1, where versions were integers.
@@ -74,6 +78,7 @@ public struct CloudItem: Codable, Hashable, Sendable {
         metadataVersion = try version(.metadataVersion)
         isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
         checksumMD5 = try c.decodeIfPresent(String.self, forKey: .checksumMD5)
+        webURL = try c.decodeIfPresent(URL.self, forKey: .webURL)
     }
 }
 

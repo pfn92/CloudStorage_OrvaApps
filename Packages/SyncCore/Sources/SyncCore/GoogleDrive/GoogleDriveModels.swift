@@ -13,9 +13,10 @@ struct DriveFile: Decodable, Sendable {
     var headRevisionId: String?
     var version: String?
     var trashed: Bool?
+    var webViewLink: String?
 
     /// Requested on every call so each response can be turned into a CloudItem.
-    static let fields = "id,name,mimeType,parents,size,createdTime,modifiedTime,md5Checksum,headRevisionId,version,trashed"
+    static let fields = "id,name,mimeType,parents,size,createdTime,modifiedTime,md5Checksum,headRevisionId,version,trashed,webViewLink"
 }
 
 struct DriveFileList: Decodable {
@@ -106,7 +107,8 @@ enum GoogleDriveMapping {
             contentVersion: isFolder ? "0" : (file.md5Checksum ?? file.headRevisionId ?? version),
             metadataVersion: version,
             isReadOnly: readOnly,
-            checksumMD5: file.md5Checksum
+            checksumMD5: file.md5Checksum,
+            webURL: file.webViewLink.flatMap(URL.init(string:))
         )
     }
 

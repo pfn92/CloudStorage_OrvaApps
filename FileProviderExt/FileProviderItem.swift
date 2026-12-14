@@ -69,9 +69,13 @@ final class FileProviderItem: NSObject, NSFileProviderItem {
         return cloudItem.id == CloudItem.rootID ? .downloadLazily : .inherited
     }
 
-    /// Read by the rules of Finder's "Keep Downloaded" / "Stop Keeping Downloaded" actions.
+    /// Read by the rules that decide which of CloudDrive's Finder actions show
+    /// (Keep Downloaded / Stop Keeping Downloaded, Copy Link / Open in Browser).
     var userInfo: [AnyHashable: Any]? {
-        isPinned ? [CacheActions.userInfoKey: true] : nil
+        var info: [AnyHashable: Any] = [:]
+        if isPinned { info[CacheActions.userInfoKey] = true }
+        if cloudItem.webURL == nil { info[WebLinkActions.noWebLinkKey] = true }
+        return info
     }
 
     var lastUsedDate: Date? { lastUsed }

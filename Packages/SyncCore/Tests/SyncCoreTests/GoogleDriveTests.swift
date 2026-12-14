@@ -38,6 +38,14 @@ import Testing
         #expect(item.name == "Plan.docx" && item.isReadOnly)
     }
 
+    @Test func keepsWebLink() throws {
+        var doc = file(name: "Plan", mime: "application/vnd.google-apps.document")
+        doc.webViewLink = "https://docs.google.com/document/d/f1/edit"
+        let item = try #require(GoogleDriveMapping.cloudItem(from: doc, rootID: root))
+        #expect(item.webURL?.absoluteString == "https://docs.google.com/document/d/f1/edit")
+        #expect(GoogleDriveMapping.cloudItem(from: file(), rootID: root)?.webURL == nil)
+    }
+
     @Test func skipsUnsupportedTrashedAndOrphans() {
         #expect(GoogleDriveMapping.cloudItem(from: file(mime: "application/vnd.google-apps.form"), rootID: root) == nil)
         #expect(GoogleDriveMapping.cloudItem(from: file(mime: "application/vnd.google-apps.shortcut"), rootID: root) == nil)

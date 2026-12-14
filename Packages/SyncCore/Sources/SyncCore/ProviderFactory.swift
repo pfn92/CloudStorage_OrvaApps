@@ -61,6 +61,7 @@ public enum ProviderFactory {
     /// simulated-cloud files, and sign-in tokens (also revoked with Google).
     public static func deleteLocalData(domainIdentifier: String) async {
         DownloadCache.delete(domainIdentifier: domainIdentifier)
+        SyncActivityStore.delete(domainIdentifier: domainIdentifier)
         switch DriveDomain.kind(of: domainIdentifier) {
         case .simulated:
             if let url = try? simulatedStorageURL(for: domainIdentifier), FileManager.default.fileExists(atPath: url.path) {

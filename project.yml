@@ -87,6 +87,13 @@ targets:
             - NSExtensionFileProviderActionIdentifier: app.clouddrive.stop-keeping-downloaded
               NSExtensionFileProviderActionName: Stop Keeping Downloaded
               NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.keepDownloaded == YES ).@count > 0"
+            # Hidden only for items that say they have no web page (test drives).
+            - NSExtensionFileProviderActionIdentifier: app.clouddrive.copy-link
+              NSExtensionFileProviderActionName: Copy Link
+              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.noWebLink != YES ).@count > 0"
+            - NSExtensionFileProviderActionIdentifier: app.clouddrive.open-in-browser
+              NSExtensionFileProviderActionName: Open in Browser
+              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.noWebLink != YES ).@count > 0"
     entitlements:
       path: FileProviderExt/FileProviderExt.entitlements
       properties:

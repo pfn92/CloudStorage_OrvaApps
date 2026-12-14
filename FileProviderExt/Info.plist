@@ -44,6 +44,22 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Stop Keeping Downloaded</string>
 			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.noWebLink != YES ).@count &gt; 0</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>app.clouddrive.copy-link</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Copy Link</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.noWebLink != YES ).@count &gt; 0</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>app.clouddrive.open-in-browser</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Open in Browser</string>
+			</dict>
 		</array>
 		<key>NSExtensionFileProviderDocumentGroup</key>
 		<string>$(TeamIdentifierPrefix)$(APP_BUNDLE_ID)</string>

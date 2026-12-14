@@ -104,11 +104,10 @@ public struct CacheState: Codable, Sendable, Equatable {
 /// Stores a drive's `CacheState` as JSON in the app-group folder. The app and the
 /// extension both use it, so every change takes a file lock and re-reads from disk.
 public final class DownloadCache: @unchecked Sendable {
-    private let url: URL
-    private var lockURL: URL { url.appendingPathExtension("lock") }
+    private let file: LockedJSONFile<CacheState>
 
     public init(url: URL) {
-        self.url = url
+        file = LockedJSONFile(url: url, empty: CacheState())
     }
 
     public static func forDomain(_ domainIdentifier: String) throws -> DownloadCache {
@@ -116,44 +115,22 @@ public final class DownloadCache: @unchecked Sendable {
     }
 
     static func fileURL(for domainIdentifier: String) throws -> URL {
-        let folder = try SharedContainer.url().appendingPathComponent("Cache", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("\(domainIdentifier).json")
+        try LockedJSONFile<CacheState>.url(folder: "Cache", domainIdentifier: domainIdentifier)
     }
 
     /// Removes the drive's record (when the drive is removed).
     public static func delete(domainIdentifier: String) {
         guard let url = try? fileURL(for: domainIdentifier) else { return }
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(at: url.appendingPathExtension("lock"))
+        LockedJSONFile(url: url, empty: CacheState()).delete()
     }
 
     public func read() -> CacheState {
-        (try? locked { try load() }) ?? CacheState()
+        file.read()
     }
 
     @discardableResult
     public func update<T>(_ body: (inout CacheState) throws -> T) throws -> T {
-        try locked {
-            var state = try load()
-            let result = try body(&state)
-            try JSONEncoder().encode(state).write(to: url, options: .atomic)
-            return result
-        }
-    }
-
-    private func load() throws -> CacheState {
-        guard let data = try? Data(contentsOf: url) else { return CacheState() }
-        return (try? JSONDecoder().decode(CacheState.self, from: data)) ?? CacheState()
-    }
-
-    private func locked<T>(_ body: () throws -> T) throws -> T {
-        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
-        guard fd >= 0 else { throw CloudError.misconfigured("Cannot open lock file at \(lockURL.path)") }
-        defer { close(fd) }
-        flock(fd, LOCK_EX)
-        defer { flock(fd, LOCK_UN) }
-        return try body()
+        try file.update(body)
     }
 }
 
@@ -163,4 +140,14 @@ public enum CacheActions {
     public static let stopKeeping = "app.clouddrive.stop-keeping-downloaded"
     /// The `userInfo` key Finder's action rules look at.
     public static let userInfoKey = "keepDownloaded"
+}
+
+public enum WebLinkActions {
+    /// Finder actions declared in the extension's Info.plist (NSExtensionFileProviderActions).
+    public static let copyLink = "app.clouddrive.copy-link"
+    public static let openInBrowser = "app.clouddrive.open-in-browser"
+    /// Set in `userInfo` on items known to have no web page (e.g. test drives), which
+    /// hides both actions. Items listed before web links existed don't have it, so
+    /// the actions show for them and look the link up when chosen.
+    public static let noWebLinkKey = "noWebLink"
 }

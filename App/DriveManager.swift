@@ -22,6 +22,9 @@ final class DriveManager: ObservableObject {
     @Published private(set) var opensAtLogin = false
     /// macOS wants the user to allow CloudDrive in Login Items before it can start at login.
     @Published private(set) var loginItemNeedsApproval = false
+    /// Per drive: transfers in progress, last sync and failures, as the extension
+    /// reports them (keyed by domain identifier).
+    @Published private(set) var activity: [String: SyncActivity] = [:]
 
     /// Choices in each drive's "Storage limit" menu; nil means no limit.
     static let limitChoices: [Int64?] = ([nil, 1, 5, 10, 25, 50] as [Int64?]).map { $0.map { $0 * 1_000_000_000 } }
@@ -39,9 +42,17 @@ final class DriveManager: ObservableObject {
     private static let signInCheckEvery = 5
     private var syncTimer: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
+    private var activityObserver: Int32?
+    /// Failures already announced (or present when the app started), per drive.
+    private var announcedFailures: [String: Set<String>] = [:]
+    private let launchDate = Date()
 
     init() {
         setUpLaunchAtLogin()
+        activityObserver = SyncActivityStore.observeChanges { [weak self] in
+            // Delivered on the main queue.
+            MainActor.assumeIsolated { self?.loadActivity() }
+        }
         Task {
             await refresh()
             await checkSignIns()
@@ -49,9 +60,15 @@ final class DriveManager: ObservableObject {
         startSyncTimer()
     }
 
-    /// Something needs the user: a drive is signed out or switched off.
+    /// Something needs the user: a drive is signed out, switched off, or has changes that didn't sync.
     var needsAttention: Bool {
         !signedOut.isEmpty || drives.contains(where: isTurnedOff)
+            || activity.values.contains { !$0.failures.isEmpty }
+    }
+
+    /// Any drive is uploading or downloading right now.
+    var isTransferring: Bool {
+        activity.values.contains { $0.isTransferring() }
     }
 
     func kind(of domain: NSFileProviderDomain) -> ProviderKind? {
@@ -63,6 +80,7 @@ final class DriveManager: ObservableObject {
             drives = try await NSFileProviderManager.domains()
                 .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
             loadCacheStates()
+            loadActivity()
         } catch {
             report("Couldn't list drives", error)
         }
@@ -141,13 +159,67 @@ final class DriveManager: ObservableObject {
     }
 
     private func notifySignedOut(_ domain: NSFileProviderDomain) async {
+        await notify(
+            id: "signedOut.\(domain.identifier.rawValue)",
+            title: "\(domain.displayName) stopped syncing",
+            body: "Google signed CloudDrive out. Click the CloudDrive icon in the menu bar and choose Sign In."
+        )
+    }
+
+    private func notify(id: String, title: String, body: String) async {
         let center = UNUserNotificationCenter.current()
         guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
         let content = UNMutableNotificationContent()
-        content.title = "\(domain.displayName) stopped syncing"
-        content.body = "Google signed CloudDrive out. Click the CloudDrive icon in the menu bar and choose Sign In."
-        let request = UNNotificationRequest(identifier: "signedOut.\(domain.identifier.rawValue)", content: content, trigger: nil)
-        try? await center.add(request)
+        content.title = title
+        content.body = body
+        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    // MARK: - Sync status
+
+    func activity(for domain: NSFileProviderDomain) -> SyncActivity? {
+        activity[domain.identifier.rawValue]
+    }
+
+    /// Hides the drive's failure reports (a change that fails again is reported again).
+    func dismissFailures(for domain: NSFileProviderDomain) {
+        try? SyncActivityStore.forDomain(domain.identifier.rawValue).dismissFailures()
+        loadActivity()
+    }
+
+    /// Reads what each drive's extension reported, and announces new failures.
+    func loadActivity() {
+        var states: [String: SyncActivity] = [:]
+        for domain in drives {
+            let id = domain.identifier.rawValue
+            guard let store = try? SyncActivityStore.forDomain(id) else { continue }
+            let state = store.read()
+            states[id] = state
+            announceNewFailures(state.failures, in: domain)
+        }
+        if states != activity { activity = states }
+    }
+
+    /// One notification per batch of new failures. Failures from before the app
+    /// started are shown in the menu but not announced again.
+    private func announceNewFailures(_ failures: [String: SyncActivity.Failure], in domain: NSFileProviderDomain) {
+        let id = domain.identifier.rawValue
+        let keys = Set(failures.map { "\($0.key)@\($0.value.date.timeIntervalSince1970)" })
+        let seen = announcedFailures[id] ?? []
+        announcedFailures[id] = keys
+        let new = failures
+            .filter { !seen.contains("\($0.key)@\($0.value.date.timeIntervalSince1970)") && $0.value.date >= launchDate }
+            .map(\.value)
+            .sorted { $0.date < $1.date }
+        guard let first = new.first else { return }
+        log.notice("\(new.count) new sync failure(s) in \(id, privacy: .public)")
+        let title = new.count == 1
+            ? "A change in \(domain.displayName) didn't sync"
+            : "\(new.count) changes in \(domain.displayName) didn't sync"
+        var body = first.message
+        if new.count > 1 { body += " (and \(new.count - 1) more)" }
+        body += ". Details are in the CloudDrive menu."
+        Task { await notify(id: "failure.\(id).\(first.date.timeIntervalSince1970)", title: title, body: body) }
     }
 
     // MARK: - Open at login
@@ -314,6 +386,7 @@ final class DriveManager: ObservableObject {
                 tick += 1
                 await self.syncCloudDrives()
                 await self.maintainCaches()
+                self.loadActivity()
                 if tick % Self.signInCheckEvery == 0 { await self.checkSignIns() }
             }
         }

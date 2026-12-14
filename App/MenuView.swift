@@ -93,6 +93,10 @@ private struct DriveRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             row
+            if !drives.isTurnedOff(domain) && !drives.isSignedOut(domain), let activity = drives.activity(for: domain) {
+                status(activity)
+                failures(activity)
+            }
             if let usage {
                 Text(usage)
                     .font(.caption)
@@ -123,6 +127,43 @@ private struct DriveRow: View {
                 }
                 .padding(.leading, 24)
             }
+        }
+    }
+
+    /// "Uploading 3 files…", "Synced 2 minutes ago", … (refreshed so the time stays right).
+    private func status(_ activity: SyncActivity) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            HStack(spacing: 4) {
+                if activity.isTransferring(now: context.date) {
+                    ProgressView().controlSize(.mini)
+                }
+                Text(activity.status(now: context.date))
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.leading, 24)
+    }
+
+    @ViewBuilder
+    private func failures(_ activity: SyncActivity) -> some View {
+        let failures = activity.failures.values.sorted { $0.date > $1.date }
+        if let latest = failures.first {
+            HStack(alignment: .firstTextBaseline) {
+                Label(
+                    failures.count == 1 ? latest.message : "\(failures.count) changes didn't sync. Latest: \(latest.message)",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(failures.map(\.message).joined(separator: "\n"))
+                Spacer()
+                Button("Dismiss") { drives.dismissFailures(for: domain) }
+                    .font(.caption)
+                    .help("Hide these. A change that fails again is shown again.")
+            }
+            .padding(.leading, 24)
         }
     }
 
