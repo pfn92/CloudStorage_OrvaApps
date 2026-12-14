@@ -1,0 +1,173 @@
+# Builds CloudDrive.dmg and publishes it as a GitHub Release when a version tag is pushed:
+#   1. Set MARKETING_VERSION in project.yml (e.g. "1.0.0") and commit.
+#   2. git tag v1.0.0 && git push origin v1.0.0
+#
+# Repository secrets (Settings → Secrets and variables → Actions). None are ever written to files.
+#   Required:  APP_BUNDLE_ID, GOOGLE_CLIENT_ID      (as in your config.local)
+#   Optional:  MICROSOFT_CLIENT_ID                  (OneDrive)
+#   Signing (add after joining the Apple Developer Program; until then releases are prereleases):
+#              DEVELOPMENT_TEAM, MACOS_CERTIFICATE_P12 (base64), MACOS_CERTIFICATE_PASSWORD,
+#              MACOS_SIGNING_IDENTITY, MACOS_APP_PROFILE (base64), MACOS_EXTENSION_PROFILE (base64),
+#              NOTARY_KEY_P8 (base64), NOTARY_KEY_ID, NOTARY_ISSUER_ID
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.build.outputs.SIGNED }}
+      version: ${{ steps.build.outputs.VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version in project.yml
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(sed -nE 's/^ *MARKETING_VERSION: *"?([^"]+)"?.*/\1/p' project.yml | head -1)"
+          if [[ "$tag" != "$version" ]]; then
+            echo "::error title=Version mismatch::Tag $GITHUB_REF_NAME doesn't match MARKETING_VERSION \"$version\" in project.yml. Set MARKETING_VERSION to \"$tag\", commit, and tag that commit (or tag v$version instead)."
+            exit 1
+          fi
+          echo "Releasing version $version"
+
+      - name: Check required secrets
+        env:
+          APP_BUNDLE_ID: ${{ secrets.APP_BUNDLE_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+        run: |
+          missing=()
+          [[ -n "$APP_BUNDLE_ID" ]] || missing+=(APP_BUNDLE_ID)
+          [[ -n "$GOOGLE_CLIENT_ID" ]] || missing+=(GOOGLE_CLIENT_ID)
+          if (( ${#missing[@]} )); then
+            echo "::error title=Missing secrets::Add ${missing[*]} under Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+      - name: Install tools
+        run: brew install xcodegen create-dmg
+
+      - name: Run the sync engine's tests
+        run: swift test --package-path Packages/SyncCore
+
+      - name: Install signing certificate and profiles
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APP_PROFILE: ${{ secrets.MACOS_APP_PROFILE }}
+          EXTENSION_PROFILE: ${{ secrets.MACOS_EXTENSION_PROFILE }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          if [[ -z "$CERT_P12" ]]; then
+            echo "No signing certificate: this release will be an unsigned prerelease."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          # Xcode looks in both places depending on its version.
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            echo "$APP_PROFILE" | base64 --decode > "$dir/clouddrive-app.provisionprofile"
+            echo "$EXTENSION_PROFILE" | base64 --decode > "$dir/clouddrive-extension.provisionprofile"
+          done
+          # The build refers to each profile by the name inside it.
+          name_of() { security cms -D -i "$1" | plutil -extract Name raw -o - -; }
+          dir="$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "app_profile=$(name_of "$dir/clouddrive-app.provisionprofile")" >> "$GITHUB_OUTPUT"
+          echo "extension_profile=$(name_of "$dir/clouddrive-extension.provisionprofile")" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "$NOTARY_KEY_P8" ]]; then
+            echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            echo "notary_key_path=$RUNNER_TEMP/notary.p8" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build CloudDrive.dmg
+        id: build
+        env:
+          APP_BUNDLE_ID: ${{ secrets.APP_BUNDLE_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          APP_PROFILE_SPECIFIER: ${{ steps.signing.outputs.app_profile }}
+          EXTENSION_PROFILE_SPECIFIER: ${{ steps.signing.outputs.extension_profile }}
+          NOTARY_KEY_PATH: ${{ steps.signing.outputs.notary_key_path }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: ./scripts/build-macos.sh
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles"/clouddrive-*.provisionprofile \
+                "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/clouddrive-*.provisionprofile
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/CloudDrive.dmg
+          if-no-files-found: error
+
+  # A Windows job (CloudDrive-Setup.exe) joins here once there's a Windows app;
+  # add it to `needs` and its file is checksummed and attached like the DMG.
+
+  release:
+    needs: [macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum CloudDrive.dmg $(ls CloudDrive-Setup.exe 2>/dev/null) > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNED: ${{ needs.macos.outputs.signed }}
+        run: |
+          notes="CloudDrive $GITHUB_REF_NAME"
+          flags=()
+          if [[ "$SIGNED" != "true" ]]; then
+            # Prereleases are skipped by releases/latest, so the website's download links
+            # never serve a build that can't run on other Macs.
+            flags+=(--prerelease)
+            notes+=$'\n\nTest build: not signed or notarized yet. The drive only works once CloudDrive is signed with a Developer ID.'
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "CloudDrive $GITHUB_REF_NAME" \
+            --notes "$notes" \
+            --verify-tag \
+            "${flags[@]}"

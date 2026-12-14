@@ -199,6 +199,81 @@ full-Drive access needs Google's verification, which is meant for public apps, n
 - **Stale state after code changes:** remove the drive in the menu, quit, Build & Run, add it again.
   Last resort: `killall fileproviderd` (macOS restarts it automatically).
 
+## Building and releasing
+
+Releases are built by GitHub Actions on a Mac runner and published at
+**https://github.com/pfn92/clouddrive/releases**. The latest one always downloads from
+
+- https://github.com/pfn92/clouddrive/releases/latest/download/CloudDrive.dmg
+
+Each release also has `SHA256SUMS.txt` with the file's SHA-256 checksum.
+
+### One-time setup
+
+1. On GitHub, open the repository → **Settings → Secrets and variables → Actions → New repository secret**,
+   and add the values from your `config.local`:
+   - `APP_BUNDLE_ID` and `GOOGLE_CLIENT_ID` (required)
+2. In the Google console, your iOS OAuth client's bundle ID must equal `APP_BUNDLE_ID`.
+
+### Publishing a release
+
+1. Set the version in `project.yml`, e.g. `MARKETING_VERSION: "1.0.0"`, and commit it.
+2. Tag that commit and push the tag:
+   ```
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+3. Watch it under the repository's **Actions** tab. It takes about 10 minutes: tests, build, DMG, release.
+   If the tag doesn't match `MARKETING_VERSION`, it stops and says so: fix the version or the tag
+   (delete a wrong tag with `git tag -d v1.0.0 && git push origin :refs/tags/v1.0.0`).
+
+To build the DMG on your own Mac without releasing: `./scripts/build-macos.sh` (writes `dist/CloudDrive.dmg`).
+`brew install create-dmg` gives the DMG a drag-to-Applications window; without it, `hdiutil` is used.
+
+### Signing (needed before CloudDrive works on other Macs)
+
+Until signing is set up, releases are published as **prereleases**. The `latest/download` link skips
+them, so the download button never serves a build that can't run. An unsigned CloudDrive opens, but
+its drives can't load: macOS only runs File Provider extensions that are signed with your Team ID.
+
+To sign and notarize releases:
+
+1. Join the **Apple Developer Program** (https://developer.apple.com/programs/, $99 a year).
+2. In **Certificates, Identifiers & Profiles**, create:
+   - a **Developer ID Application** certificate; export it from Keychain Access as a `.p12` with a password.
+   - App IDs for `APP_BUNDLE_ID` and `APP_BUNDLE_ID.FileProvider`, both with the **App Groups** capability.
+     CloudDrive's group is your Team ID, a dot, then `APP_BUNDLE_ID` (e.g. `ABCDE12345.com.you.clouddrive`).
+   - a **Developer ID** provisioning profile for each of the two App IDs.
+3. In **App Store Connect → Users and Access → Integrations → App Store Connect API**, create a key with
+   the *Developer* role and download the `.p8` file (only possible once).
+4. Add these repository secrets. For files, store their base64 text: `base64 -i file | pbcopy`.
+
+   | Secret | Value |
+   |---|---|
+   | `DEVELOPMENT_TEAM` | Your 10-character Team ID |
+   | `MACOS_CERTIFICATE_P12` | base64 of the `.p12` |
+   | `MACOS_CERTIFICATE_PASSWORD` | the `.p12` password |
+   | `MACOS_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+   | `MACOS_APP_PROFILE` | base64 of the app's `.provisionprofile` |
+   | `MACOS_EXTENSION_PROFILE` | base64 of the extension's `.provisionprofile` |
+   | `NOTARY_KEY_P8` | base64 of the `.p8` key |
+   | `NOTARY_KEY_ID` | the key's ID |
+   | `NOTARY_ISSUER_ID` | the Issuer ID shown above the keys |
+
+The next tag you push is then signed, notarized and published as a normal (latest) release.
+Nothing secret is ever written to the repository: the workflow imports the certificate into a
+temporary keychain and deletes it when the job ends.
+
+### What people see when they install
+
+- **Signed and notarized** (the goal): open `CloudDrive.dmg`, drag CloudDrive to Applications, open it.
+  macOS asks once to confirm an app downloaded from the internet.
+- **Test builds (prereleases)**: macOS blocks the first open with *"CloudDrive" can't be opened*.
+  Click **Done**, then **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**
+  next to the CloudDrive message. (Right-click → Open no longer bypasses this on recent macOS.)
+- **Windows:** there's no Windows version yet. When there is, an unsigned `CloudDrive-Setup.exe` shows
+  a SmartScreen warning: click **More info → Run anyway**.
+
 ## Roadmap
 
 1. ✅ Skeleton with simulated cloud

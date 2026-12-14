@@ -9,3 +9,7 @@ xcuserdata/
 
 # Claude Code personal settings
 .claude/settings.local.json
+
+# Release builds (scripts/build-macos.sh)
+build-release/
+dist/
