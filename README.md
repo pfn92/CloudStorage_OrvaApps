@@ -5,16 +5,19 @@ Files live in the cloud and are downloaded only when opened, so your Mac's disk 
 
 Built on Apple's **File Provider** framework (the one iCloud Drive, Dropbox and OneDrive use).
 
-## Status: Milestone 2, Google Drive
+## Status: Google Drive complete; OneDrive and Dropbox next
 
 - ✅ Menu bar app that adds and removes drives
 - ✅ File Provider extension: drives appear in Finder under **Locations**
 - ✅ Browse, open, save, create, rename, move and delete files
-- ✅ **Google Drive** (My Drive): secure sign-in, tokens in the Keychain, live changes from other devices
+- ✅ **Google Drive** (My Drive, Shared with me, shared drives): secure sign-in, tokens in the Keychain, live changes from other devices
 - ✅ A **simulated cloud** for testing without an account
 - ✅ **Storage limit** per drive: least recently used downloads are removed first; **Keep Downloaded** in Finder
 - ✅ **Conflicted copies**: edits made on two devices at once are both kept
 - ✅ **Sign-in warnings** when Google signs a drive out, and **Open at Login**
+- ✅ **Sync status** in the menu ("Synced 2 minutes ago", "Uploading 3 files…") and a notification when a change fails
+- ✅ **Copy Link** and **Open in Browser** when you right-click in Finder
+- ✅ **Shared with me** and **Shared drives** folders, following Google's permissions
 - ⏳ OneDrive, Dropbox: see Roadmap
 
 ## Layout
@@ -82,6 +85,7 @@ scripts/dev.sh               build / run / logs / test commands (VS Code tasks c
 5. Menu → ⋯ → **Simulate cloud change**: a new file appears in Finder without a refresh.
 6. Right-click a file → **Remove Download**: it stays listed but no longer uses disk space.
 7. Right-click a file or folder → **Keep Downloaded**: it downloads now and is never removed.
+8. Open the menu: the drive shows its sync status, e.g. **Synced just now**.
 
 ## Storage limit
 
@@ -111,6 +115,17 @@ is lost. The cloud version stays under the original name, and your edits are sav
 
 If the file was deleted in the cloud while you edited it, your edits come back as a conflicted copy,
 in the same folder if it still exists, otherwise at the top of the drive.
+
+## Sync status
+
+Each drive in the menu shows what it's doing: **Synced 2 minutes ago**, **Uploading 3 files…**,
+**Downloading 1 file…**, or **Offline · last synced 10 minutes ago**. While files are moving, the menu
+bar icon shows sync arrows.
+
+If a change fails in a way retrying won't fix (storage full, no permission, a name the cloud
+rejects), you get a notification, the menu bar icon shows a warning, and the drive lists the failure
+with a **Dismiss** button. Being offline isn't reported as a failure: macOS keeps your changes and
+uploads them once you're back online.
 
 ## Staying signed in and syncing
 
@@ -160,7 +175,12 @@ full-Drive access needs Google's verification, which is meant for public apps, n
 | Delete a file | Moved to Drive's **Trash** (recoverable for 30 days) |
 | Google Docs / Sheets / Slides | Appear as read-only `.docx` / `.xlsx` / `.pptx`. Edit them on drive.google.com, or *Save As* a copy |
 | Two files with the same name in one folder | The older keeps its name; the newer shows as `name (2).ext` (only in Finder: Drive keeps the real name) |
-| Forms, Sites, shortcuts, "Shared with me", shared drives | Not shown yet |
+| Right-click → **Copy Link** / **Open in Browser** | The item's drive.google.com address. Google Docs open as the real, editable document |
+| **Shared with me** folder | Items others shared with you. Something whose folder you can also see is shown in that folder instead |
+| **Shared drives** folder | One folder per shared drive you're a member of (only shown if you're in one) |
+| Files shared with you to view only | Read-only: open them, but not edit, rename or delete. Finder only offers what Google allows |
+| Shared with me / Shared drives themselves | Nothing can be added directly to them, and shared items can't be moved into My Drive |
+| Forms, Sites, shortcuts | Not shown yet |
 | Changes made on other devices | Appear within about a minute, or right away with ⋯ → **Sync now** |
 
 ## Troubleshooting
@@ -186,4 +206,4 @@ full-Drive access needs Google's verification, which is meant for public apps, n
 3. ✅ Storage limit: your own maximum local size; least-recently-used downloads removed first; Keep Downloaded
 4. OneDrive (Microsoft Graph), then Dropbox
 5. ✅ Conflicted copies, resumable uploads for large files, sign-in warnings, open at login
-6. Sync status in the menu, Finder "Copy link / Open in browser", Shared drives
+6. ✅ Sync status in the menu, Finder Copy Link / Open in Browser, Shared with me and Shared drives
