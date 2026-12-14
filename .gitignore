@@ -6,3 +6,6 @@ build/
 .swiftpm/
 DerivedData/
 xcuserdata/
+
+# Claude Code personal settings
+.claude/settings.local.json
