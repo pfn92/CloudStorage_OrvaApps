@@ -40,6 +40,14 @@ import Testing
         #expect(s.pendingRefresh == ["kept"])
     }
 
+    @Test func removeDownloadsTakesEverythingNotKept() {
+        // Works with no limit set and when under the limit.
+        var s = state(limit: nil, [("kept", 10, 1), ("b", 10, 3), ("a", 10, 2)])
+        s.setPinned(["kept"], true)
+        #expect(s.removablePlan() == ["a", "b"])
+        #expect(s.removablePlan(protecting: ["a"]) == ["b"])
+    }
+
     @Test func fileBeingOpenedIsProtected() {
         let s = state(limit: 50, [("old", 50, 1), ("opening", 50, 2)])
         #expect(s.evictionPlan(protecting: ["old"]) == ["opening"])

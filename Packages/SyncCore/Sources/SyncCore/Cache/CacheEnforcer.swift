@@ -20,16 +20,18 @@ public enum CacheEnforcer {
     private static let log = Logger(subsystem: Log.subsystem, category: "cache")
 
     /// Brings the record in line with what macOS actually has on disk, then removes
-    /// downloads until the drive fits its limit. Returns the bytes freed.
+    /// downloads until the drive fits its limit (or every download that isn't kept,
+    /// when `removeAll` is set). Returns the bytes freed.
     @discardableResult
-    public static func enforce(domain: NSFileProviderDomain, protecting: Set<String> = []) async -> Int64 {
+    public static func enforce(domain: NSFileProviderDomain, protecting: Set<String> = [], removeAll: Bool = false) async -> Int64 {
         guard domain.userEnabled,
               let manager = NSFileProviderManager(for: domain),
               let cache = try? DownloadCache.forDomain(domain.identifier.rawValue)
         else { return 0 }
 
         await reconcile(cache: cache, manager: manager, protecting: protecting)
-        let plan = cache.read().evictionPlan(protecting: protecting)
+        let state = cache.read()
+        let plan = removeAll ? state.removablePlan(protecting: protecting) : state.evictionPlan(protecting: protecting)
         guard !plan.isEmpty else { return 0 }
 
         var freed: Int64 = 0

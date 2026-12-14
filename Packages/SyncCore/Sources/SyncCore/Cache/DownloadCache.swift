@@ -58,6 +58,14 @@ public struct CacheState: Codable, Sendable, Equatable {
         return plan
     }
 
+    /// Every download that may be removed (not kept), least recently used first.
+    public func removablePlan(protecting: Set<String> = []) -> [String] {
+        entries
+            .filter { !isKept($0.key, $0.value) && !protecting.contains($0.key) }
+            .sorted { ($0.value.lastUsed, $0.key) < ($1.value.lastUsed, $1.key) }
+            .map(\.key)
+    }
+
     private func isKept(_ id: String, _ entry: Entry) -> Bool {
         entry.keptByFolder || pinned.contains(id)
     }

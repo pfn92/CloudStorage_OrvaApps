@@ -136,6 +136,7 @@ private struct DriveRow: View {
 
             Menu {
                 Button("Sync now") { Task { await drives.syncNow(domain) } }
+                Button("Remove Downloads") { Task { await drives.removeDownloads(for: domain) } }
                 Menu("Storage limit") {
                     ForEach(DriveManager.limitChoices, id: \.self) { choice in
                         Button {

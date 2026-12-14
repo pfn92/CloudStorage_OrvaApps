@@ -180,6 +180,14 @@ final class DriveManager: ObservableObject {
         }
     }
 
+    /// Frees all the space this drive uses, except items marked Keep Downloaded.
+    /// Files stay listed in Finder and download again when opened. Files that are open
+    /// or have edits not yet uploaded are skipped.
+    func removeDownloads(for domain: NSFileProviderDomain) async {
+        await CacheEnforcer.enforce(domain: domain, removeAll: true)
+        loadCacheStates()
+    }
+
     private func loadCacheStates() {
         var states: [String: CacheState] = [:]
         for domain in drives {
