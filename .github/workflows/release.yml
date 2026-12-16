@@ -3,7 +3,7 @@
 #   2. git tag v1.0.0 && git push origin v1.0.0
 #
 # Repository secrets (Settings → Secrets and variables → Actions). None are ever written to files.
-#   Required:  APP_BUNDLE_ID, GOOGLE_CLIENT_ID      (as in your config.local)
+#   Required:  APP_BUNDLE_ID, GOOGLE_CLIENT_ID      (only the value, e.g. com.you.clouddrive, not APP_BUNDLE_ID=…)
 #   Optional:  MICROSOFT_CLIENT_ID                  (OneDrive)
 #   Signing (add after joining the Apple Developer Program; until then releases are prereleases):
 #              DEVELOPMENT_TEAM, MACOS_CERTIFICATE_P12 (base64), MACOS_CERTIFICATE_PASSWORD,
@@ -42,18 +42,54 @@ jobs:
           fi
           echo "Releasing version $version"
 
-      - name: Check required secrets
+      # Cleans up common pasting mistakes (a "NAME=" prefix copied from config.local, quotes,
+      # spaces), checks each value looks right, and hands the clean values to later steps.
+      # Values are never printed: cleaned ones are masked in the log like the secrets themselves.
+      - name: Check the app settings (secrets)
         env:
-          APP_BUNDLE_ID: ${{ secrets.APP_BUNDLE_ID }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          RAW_APP_BUNDLE_ID: ${{ secrets.APP_BUNDLE_ID }}
+          RAW_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          RAW_MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
         run: |
-          missing=()
-          [[ -n "$APP_BUNDLE_ID" ]] || missing+=(APP_BUNDLE_ID)
-          [[ -n "$GOOGLE_CLIENT_ID" ]] || missing+=(GOOGLE_CLIENT_ID)
-          if (( ${#missing[@]} )); then
-            echo "::error title=Missing secrets::Add ${missing[*]} under Settings → Secrets and variables → Actions."
+          clean() {
+            local v
+            v="$(printf '%s' "$1" | tr -d '\r\n')"
+            v="${v#"${v%%[![:space:]]*}"}"   # leading spaces
+            v="${v%"${v##*[![:space:]]}"}"   # trailing spaces
+            if [[ "$v" =~ ^[A-Z_]+=(.*)$ ]]; then v="${BASH_REMATCH[1]}"; fi
+            v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+            printf '%s' "$v"
+          }
+          problems=()
+          check() { # name, raw value, clean value, pattern, what it should look like, required
+            local name="$1" raw="$2" value="$3" pattern="$4" example="$5" required="$6"
+            if [[ -n "$value" ]]; then echo "::add-mask::$value"; fi
+            if [[ -z "$value" ]]; then
+              if [[ "$required" == yes ]]; then
+                problems+=("$name is missing. Add it under Settings → Secrets and variables → Actions → Repository secrets.")
+              fi
+              return 0
+            fi
+            if [[ ! "$value" =~ $pattern ]]; then
+              problems+=("$name doesn't look right. It should be only the value, like $example.")
+              return 0
+            fi
+            if [[ "$raw" != "$value" ]]; then
+              echo "::warning title=$name cleaned up::$name had extra text around the value (such as "$name=", quotes or spaces), which was ignored. Store only the value to silence this."
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          }
+          check APP_BUNDLE_ID "$RAW_APP_BUNDLE_ID" "$(clean "$RAW_APP_BUNDLE_ID")" \
+            '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' "com.you.clouddrive" yes
+          check GOOGLE_CLIENT_ID "$RAW_GOOGLE_CLIENT_ID" "$(clean "$RAW_GOOGLE_CLIENT_ID")" \
+            '^[0-9]+-[A-Za-z0-9]+\.apps\.googleusercontent\.com$' "123456-abc.apps.googleusercontent.com" yes
+          check MICROSOFT_CLIENT_ID "$RAW_MICROSOFT_CLIENT_ID" "$(clean "$RAW_MICROSOFT_CLIENT_ID")" \
+            '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" no
+          if (( ${#problems[@]} )); then
+            for p in "${problems[@]}"; do echo "::error title=App settings::$p"; done
             exit 1
           fi
+          echo "App settings look right."
 
       - name: Install tools
         run: brew install xcodegen create-dmg
@@ -104,10 +140,8 @@ jobs:
 
       - name: Build CloudDrive.dmg
         id: build
+        # APP_BUNDLE_ID, GOOGLE_CLIENT_ID and MICROSOFT_CLIENT_ID come cleaned from "Check the app settings".
         env:
-          APP_BUNDLE_ID: ${{ secrets.APP_BUNDLE_ID }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
           DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
           BUILD_NUMBER: ${{ github.run_number }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_SIGNING_IDENTITY || '' }}
