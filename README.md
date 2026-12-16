@@ -202,9 +202,9 @@ full-Drive access needs Google's verification, which is meant for public apps, n
 ## Building and releasing
 
 Releases are built by GitHub Actions on a Mac runner and published at
-**https://github.com/pfn92/clouddrive/releases**. The latest one always downloads from
+**https://github.com/pfn92/CloudStorage_OrvaApps/releases**. The latest one always downloads from
 
-- https://github.com/pfn92/clouddrive/releases/latest/download/CloudDrive.dmg
+- https://github.com/pfn92/CloudStorage_OrvaApps/releases/latest/download/CloudDrive.dmg
 
 Each release also has `SHA256SUMS.txt` with the file's SHA-256 checksum.
 
