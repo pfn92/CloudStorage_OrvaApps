@@ -30,6 +30,14 @@
 				<string>$(GOOGLE_REDIRECT_SCHEME)</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Microsoft sign-in</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(MICROSOFT_REDIRECT_SCHEME)</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
@@ -37,6 +45,8 @@
 	<string>$(GOOGLE_CLIENT_ID)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>MicrosoftClientID</key>
+	<string>$(MICROSOFT_CLIENT_ID)</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© Paul F. Noronha</string>
 </dict>

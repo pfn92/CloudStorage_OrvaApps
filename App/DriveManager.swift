@@ -31,8 +31,10 @@ final class DriveManager: ObservableObject {
 
     /// False until GOOGLE_CLIENT_ID is set in config.local and the app is rebuilt.
     let isGoogleConfigured = (try? GoogleOAuthConfig.fromBundle()) != nil
+    /// False until MICROSOFT_CLIENT_ID is set in config.local and the app is rebuilt.
+    let isMicrosoftConfigured = (try? MicrosoftOAuthConfig.fromBundle()) != nil
 
-    private let googleSignIn = GoogleSignIn.shared
+    private let browserSignIn = BrowserSignIn.shared
     private let log = Logger(subsystem: Log.subsystem, category: "app")
 
     /// How often cloud drives are checked for changes made on other devices.
@@ -98,18 +100,33 @@ final class DriveManager: ObservableObject {
 
     /// Signs in to Google, stores the tokens, and mounts "Google Drive (you@gmail.com)".
     func addGoogleDrive() async {
-        log.info("Connect Google Drive clicked")
+        await addCloudDrive(.googleDrive, label: "Google Drive") { tokens in
+            try await GoogleDriveProvider.accountEmail(accessToken: tokens.accessToken)
+        }
+    }
+
+    /// Signs in to Microsoft, stores the tokens, and mounts "OneDrive (you@outlook.com)".
+    func addOneDrive() async {
+        await addCloudDrive(.oneDrive, label: "OneDrive") { tokens in
+            try await OneDriveProvider.accountEmail(accessToken: tokens.accessToken)
+        }
+    }
+
+    private func addCloudDrive(
+        _ kind: ProviderKind, label: String, email: (OAuthTokens) async throws -> String
+    ) async {
+        log.info("Connect \(label, privacy: .public) clicked")
         await busy {
-            let config = try GoogleOAuthConfig.fromBundle()
+            guard let client = try kind.oauthClient() else { return }
             statusMessage = "Finish signing in in your web browser…"
-            let tokens = try await googleSignIn.signIn(config: config)
+            let tokens = try await browserSignIn.signIn(client)
             statusMessage = "Connecting…"
-            let email = try await GoogleDriveProvider.accountEmail(accessToken: tokens.accessToken)
-            let name = "Google Drive (\(email))"
+            let email = try await email(tokens)
+            let name = "\(label) (\(email))"
             guard !drives.contains(where: { $0.displayName == name }) else {
                 throw CloudError.misconfigured("\(email) is already connected")
             }
-            let id = DriveDomain.makeIdentifier(kind: .googleDrive)
+            let id = DriveDomain.makeIdentifier(kind: kind)
             try TokenStore.save(tokens, account: id)
             if await !addDomain(id: id, name: name) {
                 TokenStore.delete(account: id)
@@ -120,8 +137,9 @@ final class DriveManager: ObservableObject {
     /// Signs in again for a drive whose access expired or was revoked.
     func reconnect(_ domain: NSFileProviderDomain) async {
         await busy {
+            guard let client = try kind(of: domain)?.oauthClient() else { return }
             statusMessage = "Finish signing in in your web browser…"
-            let tokens = try await googleSignIn.signIn(config: try GoogleOAuthConfig.fromBundle())
+            let tokens = try await browserSignIn.signIn(client)
             try TokenStore.save(tokens, account: domain.identifier.rawValue)
             try await NSFileProviderManager(for: domain)?.signalErrorResolved(NSFileProviderError(.notAuthenticated))
             signedOut.remove(domain.identifier.rawValue)
@@ -162,7 +180,7 @@ final class DriveManager: ObservableObject {
         await notify(
             id: "signedOut.\(domain.identifier.rawValue)",
             title: "\(domain.displayName) stopped syncing",
-            body: "Google signed CloudDrive out. Click the CloudDrive icon in the menu bar and choose Sign In."
+            body: "\(kind(of: domain)?.serviceName ?? "The cloud service") signed CloudDrive out. Click the CloudDrive icon in the menu bar and choose Sign In."
         )
     }
 
@@ -434,7 +452,7 @@ final class DriveManager: ObservableObject {
 
     /// Stops waiting for a browser sign-in the user abandoned.
     func cancelSignIn() {
-        googleSignIn.cancel()
+        browserSignIn.cancel()
     }
 
     private func busy(_ work: () async throws -> Void) async {
@@ -446,10 +464,10 @@ final class DriveManager: ObservableObject {
         }
         do {
             try await work()
-        } catch is GoogleSignIn.Cancelled {
-            log.info("Google sign-in cancelled")
+        } catch is BrowserSignIn.Cancelled {
+            log.info("sign-in cancelled")
         } catch {
-            report("Google sign-in", error)
+            report("Sign-in", error)
         }
     }
 

@@ -13,6 +13,8 @@ settings:
     APP_BUNDLE_ID: com.yourname.clouddrive
     GOOGLE_CLIENT_ID: ""
     GOOGLE_REDIRECT_SCHEME: ""     # reversed client ID; computed by scripts/dev.sh
+    MICROSOFT_CLIENT_ID: ""
+    MICROSOFT_REDIRECT_SCHEME: ""  # msal<client ID>; computed by scripts/dev.sh
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
     # The app version. A release tag must match it: MARKETING_VERSION 1.0.0 → tag v1.0.0.
@@ -43,10 +45,14 @@ targets:
         LSUIElement: true            # menu bar only, no Dock icon
         AppGroupIdentifier: $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
         GoogleClientID: $(GOOGLE_CLIENT_ID)
-        CFBundleURLTypes:            # lets Google's sign-in redirect back into the app
+        MicrosoftClientID: $(MICROSOFT_CLIENT_ID)
+        CFBundleURLTypes:            # lets Google's and Microsoft's sign-in redirect back into the app
           - CFBundleURLName: Google sign-in
             CFBundleURLSchemes:
               - $(GOOGLE_REDIRECT_SCHEME)
+          - CFBundleURLName: Microsoft sign-in
+            CFBundleURLSchemes:
+              - $(MICROSOFT_REDIRECT_SCHEME)
     entitlements:
       path: App/CloudDrive.entitlements
       properties:
@@ -82,6 +88,7 @@ targets:
         NSHumanReadableCopyright: © Paul F. Noronha
         AppGroupIdentifier: $(TeamIdentifierPrefix)$(APP_BUNDLE_ID)
         GoogleClientID: $(GOOGLE_CLIENT_ID)
+        MicrosoftClientID: $(MICROSOFT_CLIENT_ID)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension

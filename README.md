@@ -5,7 +5,7 @@ Files live in the cloud and are downloaded only when opened, so your Mac's disk 
 
 Built on Apple's **File Provider** framework (the one iCloud Drive, Dropbox and OneDrive use).
 
-## Status: Google Drive complete; OneDrive and Dropbox next
+## Status: Google Drive and OneDrive; Dropbox next
 
 - ✅ Menu bar app that adds and removes drives
 - ✅ File Provider extension: drives appear in Finder under **Locations**
@@ -18,7 +18,8 @@ Built on Apple's **File Provider** framework (the one iCloud Drive, Dropbox and 
 - ✅ **Sync status** in the menu ("Synced 2 minutes ago", "Uploading 3 files…") and a notification when a change fails
 - ✅ **Copy Link** and **Open in Browser** when you right-click in Finder
 - ✅ **Shared with me** and **Shared drives** folders, following Google's permissions
-- ⏳ OneDrive, Dropbox: see Roadmap
+- ✅ **OneDrive** (personal, work or school): sign in with Microsoft, live changes from other devices
+- ⏳ Dropbox: see Roadmap
 
 ## Layout
 
@@ -183,6 +184,39 @@ full-Drive access needs Google's verification, which is meant for public apps, n
 | Forms, Sites, shortcuts | Not shown yet |
 | Changes made on other devices | Appear within about a minute, or right away with ⋯ → **Sync now** |
 
+## Connect OneDrive
+
+As with Google, you register your own copy of CloudDrive with Microsoft once. It's free.
+Personal Microsoft accounts (outlook.com, hotmail.com) and work or school accounts both work.
+
+1. Go to **https://entra.microsoft.com** and sign in. If it says you have no directory (tenant), sign
+   up for a free Azure account at https://azure.microsoft.com/free first; it creates one for you.
+2. **Applications → App registrations → New registration.**
+   - Name: `CloudDrive`.
+   - Supported account types: **Accounts in any organizational directory and personal Microsoft accounts**.
+   - Leave *Redirect URI* empty for now and click **Register**.
+3. Copy the **Application (client) ID** from the Overview page (it looks like `1a2b3c4d-…`).
+4. **Authentication → Add a platform → Mobile and desktop applications.** Under *Custom redirect URIs*
+   enter `msal<your client ID>://auth`, e.g. `msal1a2b3c4d-5e6f-…://auth`, and click **Configure**.
+5. Put the ID in `config.local`:
+   ```
+   MICROSOFT_CLIENT_ID=1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d
+   ```
+6. Run **CloudDrive: Build & Run**, then menu bar → **Connect OneDrive…** → sign in → **Accept**.
+
+CloudDrive asks for access to your files (`Files.ReadWrite.All`), your email address to name the
+drive (`User.Read`), and permission to stay signed in (`offline_access`). No client secret is used.
+
+### How OneDrive behaves
+
+| In Finder | In OneDrive |
+|---|---|
+| Delete a file | Moved to OneDrive's **Recycle bin** |
+| Large files | Uploaded in 10 MB pieces, streamed from disk |
+| Right-click → **Copy Link** / **Open in Browser** | The item's onedrive.com address |
+| OneNote notebooks, shortcuts to shared folders ("Add to My files"), Shared with me | Not shown yet |
+| Changes made on other devices | Appear within about a minute, or right away with ⋯ → **Sync now** |
+
 ## Troubleshooting
 
 - **Drive doesn't appear:** run `./scripts/dev.sh status`. If nothing is listed, make sure the app
@@ -191,6 +225,11 @@ full-Drive access needs Google's verification, which is meant for public apps, n
   (personal) team may not be allowed to use File Provider or app groups; if signing still
   fails, a paid developer account ($99/yr) is needed.
 - **"Connect Google Drive…" is greyed out:** `GOOGLE_CLIENT_ID` isn't set. Fill it in `config.local` and rebuild.
+- **"Connect OneDrive…" is greyed out:** `MICROSOFT_CLIENT_ID` isn't set (or isn't a valid ID). Fill it in and rebuild.
+- **Microsoft says the redirect URI doesn't match (`AADSTS50011`):** the redirect under **Authentication** must be
+  exactly `msal<client ID>://auth` on the *Mobile and desktop applications* platform.
+- **Microsoft says the app isn't available for your account type (`AADSTS50020`, `unauthorized_client`):** the
+  registration's *Supported account types* must include personal Microsoft accounts.
 - **Google says `redirect_uri_mismatch` or `invalid_client`:** the OAuth client must be type **iOS** and its
   Bundle ID must equal `APP_BUNDLE_ID` exactly.
 - **Google says `access_denied` / "app is being tested":** add that Google account under **Audience → Test users**.
@@ -213,7 +252,9 @@ Each release also has `SHA256SUMS.txt` with the file's SHA-256 checksum.
 1. On GitHub, open the repository → **Settings → Secrets and variables → Actions → New repository secret**,
    and add the values from your `config.local`:
    - `APP_BUNDLE_ID` and `GOOGLE_CLIENT_ID` (required)
+   - `MICROSOFT_CLIENT_ID` (if you use OneDrive)
 2. In the Google console, your iOS OAuth client's bundle ID must equal `APP_BUNDLE_ID`.
+   For OneDrive, the redirect URI is the same as for your own builds.
 
 ### Publishing a release
 
@@ -279,6 +320,6 @@ temporary keychain and deletes it when the job ends.
 1. ✅ Skeleton with simulated cloud
 2. ✅ Google Drive
 3. ✅ Storage limit: your own maximum local size; least-recently-used downloads removed first; Keep Downloaded
-4. OneDrive (Microsoft Graph), then Dropbox
+4. ✅ OneDrive (Microsoft Graph); Dropbox next
 5. ✅ Conflicted copies, resumable uploads for large files, sign-in warnings, open at login
 6. ✅ Sync status in the menu, Finder Copy Link / Open in Browser, Shared with me and Shared drives

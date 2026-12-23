@@ -9,3 +9,7 @@ APP_BUNDLE_ID=com.yourname.clouddrive
 # Google Drive: OAuth client ID of type "iOS" whose Bundle ID equals APP_BUNDLE_ID.
 # See README → "Connect Google Drive". Leave empty to use test drives only.
 GOOGLE_CLIENT_ID=
+
+# OneDrive: Application (client) ID of an app registration in Microsoft Entra
+# (a UUID). See README → "Connect OneDrive". Leave empty if you don't use OneDrive.
+MICROSOFT_CLIENT_ID=

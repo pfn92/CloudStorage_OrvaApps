@@ -23,6 +23,11 @@ fail() { echo "error: $*" >&2; exit 1; }
 # Google redirects sign-in to the reversed client ID, e.g.
 # 123-abc.apps.googleusercontent.com → com.googleusercontent.apps.123-abc
 GOOGLE_REDIRECT_SCHEME="$(printf '%s' "${GOOGLE_CLIENT_ID:-}" | awk -F. '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? "." : "") }')"
+# Microsoft redirects sign-in to msal<client ID>://auth.
+MICROSOFT_REDIRECT_SCHEME=""
+if [[ -n "${MICROSOFT_CLIENT_ID:-}" ]]; then
+  MICROSOFT_REDIRECT_SCHEME="msal$(printf '%s' "$MICROSOFT_CLIENT_ID" | tr '[:upper:]' '[:lower:]')"
+fi
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 require_config() {
@@ -47,6 +52,11 @@ cmd_check() {
   else
     echo "• GOOGLE_CLIENT_ID not set (optional until you connect Google Drive; see README)"
   fi
+  if [[ -n "${MICROSOFT_CLIENT_ID:-}" ]]; then
+    echo "✓ MICROSOFT_CLIENT_ID set"
+  else
+    echo "• MICROSOFT_CLIENT_ID not set (optional until you connect OneDrive; see README)"
+  fi
   [[ $ok == 1 ]] && echo "All set." || exit 1
 }
 
@@ -69,6 +79,8 @@ cmd_build() {
     APP_BUNDLE_ID="$APP_BUNDLE_ID" \
     GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-}" \
     GOOGLE_REDIRECT_SCHEME="$GOOGLE_REDIRECT_SCHEME" \
+    MICROSOFT_CLIENT_ID="${MICROSOFT_CLIENT_ID:-}" \
+    MICROSOFT_REDIRECT_SCHEME="$MICROSOFT_REDIRECT_SCHEME" \
     build | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
   echo "Built $PRODUCT"
 }

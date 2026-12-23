@@ -9,9 +9,28 @@ public enum Log {
 public enum ProviderKind: String, CaseIterable, Sendable {
     case simulated
     case googleDrive
-    // Coming next: oneDrive, dropbox
+    case oneDrive
+    // Coming next: dropbox
 
     public var usesOAuth: Bool { self != .simulated }
+
+    /// The service's name, e.g. in "Google signed CloudDrive out".
+    public var serviceName: String {
+        switch self {
+        case .simulated: "Test Cloud"
+        case .googleDrive: "Google"
+        case .oneDrive: "Microsoft"
+        }
+    }
+
+    /// The sign-in settings for this kind of drive (nil for test drives).
+    public func oauthClient(bundle: Bundle = .main) throws -> OAuthClient? {
+        switch self {
+        case .simulated: nil
+        case .googleDrive: GoogleOAuth.client(try GoogleOAuthConfig.fromBundle(bundle))
+        case .oneDrive: try MicrosoftOAuthConfig.fromBundle(bundle).client
+        }
+    }
 }
 
 /// Each drive in Finder is one File Provider domain. Its identifier encodes the
@@ -52,6 +71,8 @@ public enum ProviderFactory {
             return try SimulatedCloudProvider(storageURL: simulatedStorageURL(for: domainIdentifier), displayName: displayName)
         case .googleDrive:
             return GoogleDriveProvider(account: domainIdentifier, displayName: displayName, config: try GoogleOAuthConfig.fromBundle())
+        case .oneDrive:
+            return OneDriveProvider(account: domainIdentifier, displayName: displayName, config: try MicrosoftOAuthConfig.fromBundle())
         case nil:
             throw CloudError.misconfigured("Unknown provider for domain \(domainIdentifier)")
         }
@@ -71,6 +92,9 @@ public enum ProviderFactory {
             if let tokens = try? TokenStore.load(account: domainIdentifier) {
                 await GoogleOAuth.revoke(tokens.refreshToken)
             }
+            TokenStore.delete(account: domainIdentifier)
+        case .oneDrive:
+            // Microsoft has no endpoint to revoke one app's tokens; forgetting them is enough.
             TokenStore.delete(account: domainIdentifier)
         case nil:
             break

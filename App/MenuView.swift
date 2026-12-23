@@ -14,7 +14,7 @@ struct MenuView: View {
             }
 
             if drives.drives.isEmpty {
-                Text("No drives yet. Connect Google Drive, or add a test drive to try things out.")
+                Text("No drives yet. Connect Google Drive or OneDrive, or add a test drive to try things out.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -51,6 +51,14 @@ struct MenuView: View {
             }
             .disabled(!drives.isGoogleConfigured || drives.isBusy)
             .help(drives.isGoogleConfigured ? "Sign in with Google" : "Set GOOGLE_CLIENT_ID in config.local and rebuild")
+
+            Button {
+                Task { await drives.addOneDrive() }
+            } label: {
+                Label("Connect OneDrive…", systemImage: "plus.circle")
+            }
+            .disabled(!drives.isMicrosoftConfigured || drives.isBusy)
+            .help(drives.isMicrosoftConfigured ? "Sign in with Microsoft" : "Set MICROSOFT_CLIENT_ID in config.local and rebuild")
 
             Toggle("Open at Login", isOn: Binding(
                 get: { drives.opensAtLogin },
@@ -191,7 +199,7 @@ private struct DriveRow: View {
 
     private var row: some View {
         HStack {
-            Image(systemName: kind == .googleDrive ? "globe" : "externaldrive.fill.badge.icloud")
+            Image(systemName: kind == .simulated ? "externaldrive.fill.badge.icloud" : (kind == .oneDrive ? "cloud" : "globe"))
                 .foregroundStyle(.tint)
             Text(domain.displayName)
                 .lineLimit(1)
@@ -223,10 +231,17 @@ private struct DriveRow: View {
                 if kind == .simulated {
                     Button("Simulate cloud change") { Task { await drives.simulateCloudChange(domain) } }
                 }
-                if kind == .googleDrive {
+                if kind?.usesOAuth == true {
                     Button("Sign in again…") { Task { await drives.reconnect(domain) } }
+                }
+                if kind == .googleDrive {
                     Button("Open drive.google.com") {
                         NSWorkspace.shared.open(URL(string: "https://drive.google.com")!)
+                    }
+                }
+                if kind == .oneDrive {
+                    Button("Open onedrive.com") {
+                        NSWorkspace.shared.open(URL(string: "https://onedrive.live.com")!)
                     }
                 }
                 Divider()
