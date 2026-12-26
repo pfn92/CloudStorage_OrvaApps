@@ -91,8 +91,10 @@ cmd_run() {
   pkill -x "$APP_NAME" 2>/dev/null || true
   rm -rf "${INSTALL_DIR:?}/$APP_NAME.app"
   ditto "$PRODUCT" "$INSTALL_DIR/$APP_NAME.app"
-  # Make sure sign-in redirects open the installed copy, not the one in build/.
+  # Make sure sign-in redirects open the installed copy, not the one in build/ or a
+  # release build (scripts/build-macos.sh): they register the same URL schemes.
   "$LSREGISTER" -u "$PRODUCT" 2>/dev/null || true
+  "$LSREGISTER" -u "$ROOT/build-release/Build/Products/Release/$APP_NAME.app" 2>/dev/null || true
   "$LSREGISTER" -f "$INSTALL_DIR/$APP_NAME.app" 2>/dev/null || true
   open "$INSTALL_DIR/$APP_NAME.app"
   echo "Launched $INSTALL_DIR/$APP_NAME.app. Look for the drive icon in the menu bar."

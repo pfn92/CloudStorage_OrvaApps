@@ -35,6 +35,8 @@ APP="$DERIVED/Build/Products/Release/$APP_NAME.app"
 DIST="$ROOT/dist"
 DMG="$DIST/$APP_NAME.dmg"
 
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
 fail() { echo "error: $*" >&2; exit 1; }
 note() { echo "==> $*"; }
 
@@ -91,6 +93,10 @@ xcodebuild \
   "${SIGNING_SETTINGS[@]}" \
   build | { command -v xcbeautify >/dev/null && xcbeautify || cat; }
 [[ -d "$APP" ]] || fail "build finished but $APP is missing"
+# This copy has the same sign-in URL schemes as the installed app. If macOS knows
+# about it, it may hand a Google or Microsoft sign-in reply to this copy instead,
+# and sign-in in the real app never finishes. Only the DMG is wanted from here.
+"$LSREGISTER" -u "$APP" 2>/dev/null || true
 
 if [[ "$SIGNED" == true ]]; then
   note "Checking the signature"
