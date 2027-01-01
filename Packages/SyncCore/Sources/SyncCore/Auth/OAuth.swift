@@ -167,22 +167,37 @@ extension Data {
 /// Keeps one account's tokens: loads them from the Keychain, refreshes them when
 /// they expire (one refresh at a time), and saves new ones.
 actor TokenKeeper {
-    private let account: String
-    private let client: OAuthClient
+    private let load: @Sendable () throws -> OAuthTokens?
+    private let save: @Sendable (OAuthTokens) throws -> Void
+    private let refresh: @Sendable (OAuthTokens) async throws -> OAuthTokens
     private var tokens: OAuthTokens?
     private var refreshTask: Task<OAuthTokens, Error>?
 
     init(account: String, client: OAuthClient) {
-        self.account = account
-        self.client = client
+        self.init(
+            load: { try TokenStore.load(account: account) },
+            save: { try TokenStore.save($0, account: account) },
+            refresh: { try await OAuthFlow.refresh($0, client: client) }
+        )
+    }
+
+    init(
+        load: @escaping @Sendable () throws -> OAuthTokens?,
+        save: @escaping @Sendable (OAuthTokens) throws -> Void,
+        refresh: @escaping @Sendable (OAuthTokens) async throws -> OAuthTokens
+    ) {
+        self.load = load
+        self.save = save
+        self.refresh = refresh
     }
 
     func accessToken(forceRefresh: Bool) async throws -> String {
         if tokens == nil {
-            tokens = try TokenStore.load(account: account)
+            tokens = try load()
         }
-        if forceRefresh, let stored = try? TokenStore.load(account: account), stored != tokens {
-            // The app saved new tokens (e.g. after "Sign in again"): use those.
+        // Before refreshing for any reason, look for tokens the app saved since (after
+        // "Sign In…"). The ones in memory may be revoked, and refreshing those fails.
+        if forceRefresh || tokens?.isExpired == true, let stored = try? load(), stored != tokens {
             tokens = stored
             if !stored.isExpired { return stored.accessToken }
         }
@@ -190,13 +205,13 @@ actor TokenKeeper {
         if !forceRefresh && !current.isExpired { return current.accessToken }
 
         if let refreshTask { return try await refreshTask.value.accessToken }
-        let client = self.client
-        let task = Task { try await OAuthFlow.refresh(current, client: client) }
+        let refresh = self.refresh
+        let task = Task { try await refresh(current) }
         refreshTask = task
         defer { refreshTask = nil }
         let fresh = try await task.value
         tokens = fresh
-        try? TokenStore.save(fresh, account: account)
+        try? save(fresh)
         return fresh.accessToken
     }
 }

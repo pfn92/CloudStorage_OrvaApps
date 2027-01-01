@@ -10,8 +10,7 @@ import os
 public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
     public let displayName: String
 
-    private let account: String
-    private let config: GoogleOAuthConfig
+    private let tokens: TokenKeeper
     private let state = State()
     private let session: URLSession
     private let decoder = GoogleDriveMapping.makeDecoder()
@@ -26,50 +25,25 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
 
     /// - Parameter account: Keychain account holding this drive's tokens (the domain identifier).
     public init(account: String, displayName: String, config: GoogleOAuthConfig) {
-        self.account = account
         self.displayName = displayName
-        self.config = config
+        tokens = TokenKeeper(account: account, client: GoogleOAuth.client(config))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
         configuration.waitsForConnectivity = false
         session = URLSession(configuration: configuration)
     }
 
-    /// Serialises token refreshes and caches the real ID of "My Drive", the shared
-    /// drives, and which shared drive each folder seen so far is in.
+    /// Caches the real ID of "My Drive", the shared drives, and which shared drive
+    /// each folder seen so far is in.
     private actor State {
-        var tokens: OAuthTokens?
         var rootID: String?
         var sharedDrives: [SharedDrive]?
         /// Folder ID → shared drive ID ("" for folders outside shared drives).
         var folderDrives: [String: String] = [:]
-        private var refreshTask: Task<OAuthTokens, Error>?
 
         func setRootID(_ id: String) { rootID = id }
         func setSharedDrives(_ drives: [SharedDrive]) { sharedDrives = drives }
         func setFolderDrive(_ folder: String, _ drive: String) { folderDrives[folder] = drive }
-
-        func accessToken(account: String, config: GoogleOAuthConfig, forceRefresh: Bool) async throws -> String {
-            if tokens == nil {
-                tokens = try TokenStore.load(account: account)
-            }
-            if forceRefresh, let stored = try? TokenStore.load(account: account), stored != tokens {
-                // The app saved new tokens (e.g. after "Sign in again"): use those.
-                tokens = stored
-                if !stored.isExpired { return stored.accessToken }
-            }
-            guard let current = tokens else { throw CloudError.unauthorized }
-            if !forceRefresh && !current.isExpired { return current.accessToken }
-
-            if let refreshTask { return try await refreshTask.value.accessToken }
-            let task = Task { try await GoogleOAuth.refresh(current, config: config) }
-            refreshTask = task
-            defer { refreshTask = nil }
-            let fresh = try await task.value
-            tokens = fresh
-            try? TokenStore.save(fresh, account: account)
-            return fresh.accessToken
-        }
     }
 
     // MARK: - Account
@@ -522,7 +496,7 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
         var attempt = 0
         while true {
             try Task.checkCancellation()
-            let token = try await state.accessToken(account: account, config: config, forceRefresh: false)
+            let token = try await tokens.accessToken(forceRefresh: false)
             let request = try build(token)
 
             let result: T
@@ -549,7 +523,7 @@ public final class GoogleDriveProvider: CloudProvider, @unchecked Sendable {
             switch status {
             case 401 where !refreshed:
                 refreshed = true
-                _ = try await state.accessToken(account: account, config: config, forceRefresh: true)
+                _ = try await tokens.accessToken(forceRefresh: true)
                 continue
             case 401:
                 throw CloudError.unauthorized
